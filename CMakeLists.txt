@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.21)
+project(WhisperCaptionWASAPI LANGUAGES C CXX)
+
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Build this application with the x64 MSVC toolchain on Windows.")
+endif()
+
+set(WHISPER_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/whisper.cpp" CACHE PATH
+    "whisper.cpp source tree")
+if(NOT EXISTS "${WHISPER_CPP_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "Run git submodule update --init, or set WHISPER_CPP_DIR.")
+endif()
+
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
+
+add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/Loopback.cpp
+    src/Recognizer.cpp src/Translator.cpp)
+target_compile_features(WhisperCaption-WASAPI PRIVATE cxx_std_20)
+target_compile_definitions(WhisperCaption-WASAPI PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(WhisperCaption-WASAPI PRIVATE /utf-8 /W4)
+target_link_libraries(WhisperCaption-WASAPI PRIVATE whisper ggml delayimp windowsapp
+    ole32 uuid comdlg32 gdi32 user32)
+target_link_options(WhisperCaption-WASAPI PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
+
+set(runtime_dlls)
+foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
+    if(TARGET ${target})
+        add_dependencies(WhisperCaption-WASAPI ${target})
+        list(APPEND runtime_dlls "$<TARGET_FILE:${target}>")
+    endif()
+endforeach()
+add_custom_command(TARGET WhisperCaption-WASAPI POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime_dlls}
+        "$<TARGET_FILE_DIR:WhisperCaption-WASAPI>"
+    VERBATIM)
