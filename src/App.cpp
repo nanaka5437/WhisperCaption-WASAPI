@@ -296,7 +296,7 @@ void App::Begin()
     ReadMainSettings();
     RecognizerSettings settings;
     const auto directory = m_settingsPath.parent_path();
-    settings.Model = ResolveModelPath(directory, m_settings.Model);
+    settings.Model = ResolveAppPath(directory, m_settings.Model);
     settings.Translation = m_settings.ResolvedTranslation(directory);
     std::error_code error;
     if (!std::filesystem::is_regular_file(settings.Model, error)) {

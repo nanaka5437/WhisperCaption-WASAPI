@@ -5,7 +5,7 @@
 
 std::wstring ReadWindowText(HWND window);
 std::wstring ChooseExistingFile(HWND owner, const std::wstring& initial, const wchar_t* filter,
-    const std::filesystem::path& modelDirectory = {});
+    const std::filesystem::path& baseDirectory);
 void FillLanguageSelection(HWND combo);
 void SelectLanguage(HWND combo, const std::string& language);
 std::string SelectedLanguage(HWND combo);

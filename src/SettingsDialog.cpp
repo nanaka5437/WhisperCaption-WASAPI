@@ -110,9 +110,9 @@ void FillDialog(HWND window, SettingsDraft& draft)
     SendDlgItemMessageW(window, IDC_TRANSLATION_ARGS, EM_SETLIMITTEXT, MaxArgsLength, 0);
 }
 
-void Browse(HWND window, int id, const wchar_t* filter, const std::filesystem::path& modelDirectory = {})
+void Browse(HWND window, int id, const wchar_t* filter, const std::filesystem::path& baseDirectory)
 {
-    const auto path = ChooseExistingFile(window, ReadWindowText(GetDlgItem(window, id)), filter, modelDirectory);
+    const auto path = ChooseExistingFile(window, ReadWindowText(GetDlgItem(window, id)), filter, baseDirectory);
     if (!path.empty())
         SetDlgItemTextW(window, id, path.c_str());
 }
@@ -166,7 +166,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             ShowSource(window, *draft);
             return TRUE;
         case IDC_TRANSLATION_EXE_BROWSE:
-            Browse(window, IDC_TRANSLATION_EXE, L"実行ファイル (*.exe)\0*.exe\0");
+            Browse(window, IDC_TRANSLATION_EXE, L"実行ファイル (*.exe)\0*.exe\0", draft->Path.parent_path());
             return TRUE;
         case IDC_TRANSLATION_GGUF_BROWSE:
             Browse(window, IDC_TRANSLATION_GGUF, L"GGUF モデル (*.gguf)\0*.gguf\0", draft->Path.parent_path());
@@ -188,9 +188,9 @@ std::wstring ReadWindowText(HWND window)
 }
 
 std::wstring ChooseExistingFile(HWND owner, const std::wstring& value, const wchar_t* filter,
-    const std::filesystem::path& modelDirectory)
+    const std::filesystem::path& baseDirectory)
 {
-    const auto initial = modelDirectory.empty() ? value : ResolveModelPath(modelDirectory, value);
+    const auto initial = ResolveAppPath(baseDirectory, value);
     std::wstring filename(MaxPathLength + 1, L'\0');
     if (initial.size() < filename.size())
         std::copy(initial.begin(), initial.end(), filename.begin());
@@ -201,15 +201,13 @@ std::wstring ChooseExistingFile(HWND owner, const std::wstring& value, const wch
     dialog.lpstrFile = filename.data();
     dialog.nMaxFile = static_cast<DWORD>(filename.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    dialog.lpstrInitialDir = modelDirectory.empty() ? nullptr : modelDirectory.c_str();
+    dialog.lpstrInitialDir = baseDirectory.c_str();
     if (!GetOpenFileNameW(&dialog))
         return {};
     const std::filesystem::path selected(filename.c_str());
-    if (!modelDirectory.empty()) {
-        const auto relative = selected.lexically_relative(modelDirectory);
-        if (!relative.empty() && *relative.begin() != L"..")
-            return relative.wstring();
-    }
+    const auto relative = selected.lexically_relative(baseDirectory);
+    if (!relative.empty() && *relative.begin() != L"..")
+        return relative.wstring();
     return selected.wstring();
 }
 
@@ -278,7 +276,7 @@ const wchar_t* TranslationSettingsError(const TranslationSettings& settings, boo
     if (!settings.Server.empty() && requireFiles) {
         if (!CleanValue(settings.Server) || settings.Server.find(L'"') != settings.Server.npos
                 || !IsLocalFile(settings.Server))
-            return L"自動起動する llama-server.exe の絶対パスを指定してください。";
+            return L"llama-server.exe が見つかりません。相対パスは本アプリの場所が基準です。";
         if (!CleanValue(settings.ServerModel) || settings.ServerModel.find(L'"') != settings.ServerModel.npos
                 || !IsLocalFile(settings.ServerModel))
             return L"自動起動用の GGUF モデルが見つかりません。相対パスは EXE の場所が基準です。";

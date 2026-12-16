@@ -35,7 +35,7 @@ TranslationSettings ReadTranslation(const std::filesystem::path& path)
 }
 }
 
-std::wstring ResolveModelPath(const std::filesystem::path& directory, const std::wstring& value)
+std::wstring ResolveAppPath(const std::filesystem::path& directory, const std::wstring& value)
 {
     const std::filesystem::path path(value);
     if (value.empty() || path.is_absolute())
@@ -49,7 +49,12 @@ std::wstring ResolveModelPath(const std::filesystem::path& directory, const std:
 TranslationSettings AppSettings::ResolvedTranslation(const std::filesystem::path& directory) const
 {
     auto result = Translation;
-    result.ServerModel = ResolveModelPath(directory, result.ServerModel);
+    // Only an explicitly blank server means "connect to an existing server".
+    // Keep invalid paths nonempty so validation reports them.
+    const auto server = ResolveAppPath(directory, result.Server);
+    if (!server.empty())
+        result.Server = server;
+    result.ServerModel = ResolveAppPath(directory, result.ServerModel);
     return result;
 }
 

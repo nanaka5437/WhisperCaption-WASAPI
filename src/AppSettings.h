@@ -18,6 +18,6 @@ struct AppSettings {
     bool operator==(const AppSettings&) const = default;
 };
 
-std::wstring ResolveModelPath(const std::filesystem::path& directory, const std::wstring& value);
+std::wstring ResolveAppPath(const std::filesystem::path& directory, const std::wstring& value);
 AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstring& defaultModel);
 bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& settings);

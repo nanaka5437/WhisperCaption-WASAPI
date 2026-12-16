@@ -45,6 +45,6 @@ CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を�
 
 `設定…` から、Whisper モデル、認識言語、GPU、出力デバイスまたは対象ソフト、翻訳の設定を編集できます。`OK` で起動した実行ファイルと同じフォルダーに、拡張子だけを `.ini` に変えた名前でまとめて保存します。`WhisperCaption-WASAPI.exe` は `WhisperCaption-WASAPI.ini`、`字幕.TV.exe` は `字幕.TV.ini` を読み書きします。改名後も設定を引き継ぐには、INI ファイルも同じ名前に変更してください。メイン画面での変更も同じファイルに保存されます。対象ソフトは実行ファイルのパスとウィンドウ名で記録します。
 
-Whisper の `[Recognition]` の `Model` と翻訳用の `[Translation]` の `ServerModel` は、絶対パスと起動した EXE のフォルダーを基準とする相対パスに対応します。例として `models\speech.bin` や `..\models\translation.gguf` を指定できます。「参照…」で EXE と同じフォルダーかその配下のモデルを選ぶと相対パスで保存します。手入力したパスはそのまま保存します。自動起動する `llama-server.exe` は絶対パスで指定してください。
+`[Recognition]` の `Model` と `[Translation]` の `Server`、`ServerModel` は、絶対パスと起動した EXE のフォルダーを基準とする相対パスに対応します。例として `models\speech.bin` や `..\models\translation.gguf` を指定できます。「参照…」で EXE と同じフォルダーかその配下のファイルを選ぶと相対パスで保存します。手入力したパスはそのまま保存します。例えば `Server="llama.cpp\llama-server.exe"` で自動起動できます。`Server` が空欄の場合は起動済みのサーバーに接続します。
 
 旧版の `translation.ini` は、新しい設定ファイルがないときに読み継ぎます。CPU 版と CUDA 版を別フォルダーに置いた場合は、それぞれのフォルダーに設定が保存されます。
