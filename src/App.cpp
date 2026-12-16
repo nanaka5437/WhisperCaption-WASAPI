@@ -398,6 +398,16 @@ void App::ShowLog()
             MessageBoxW(m_window, L"字幕ログを開けませんでした。", Name, MB_ICONERROR);
             return;
         }
+        // Dialogs have no class icon; give the log window the application icon
+        // for its title bar and Alt+Tab. LR_SHARED: no DestroyIcon needed.
+        const auto loadIcon = [this](int width, int height) {
+            return reinterpret_cast<LPARAM>(LoadImageW(m_instance, MAKEINTRESOURCEW(IDI_CAPTION_APP),
+                IMAGE_ICON, width, height, LR_SHARED));
+        };
+        SendMessageW(m_log, WM_SETICON, ICON_SMALL,
+            loadIcon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)));
+        SendMessageW(m_log, WM_SETICON, ICON_BIG,
+            loadIcon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON)));
         AppendHistory(GetDlgItem(m_log, IDC_LOG_HISTORY), m_history);
         UpdateLog();
     }
