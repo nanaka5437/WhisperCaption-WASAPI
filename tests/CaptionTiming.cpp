@@ -1,3 +1,4 @@
+#undef NDEBUG // The checks below are the test: keep them in Release builds.
 #include "../src/CaptionTiming.h"
 #include <cassert>
 

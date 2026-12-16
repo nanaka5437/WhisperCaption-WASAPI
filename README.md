@@ -17,6 +17,8 @@ Ninja を使う場合は、構成を `cmake -S . -B build -G Ninja -DCMAKE_BUILD
 
 CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を導入し、CMake の構成時に `-DGGML_CUDA=ON` を追加します。
 
+テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。
+
 ## モデルと翻訳サーバーのセットアップ
 
 アプリを終了し、EXE と同じフォルダーの PowerShell で実行します（`setup.ps1` は Windows 10 バージョン 1803 以降に標準搭載の `curl.exe` を使用します）。音声認識だけの場合は最初の例、翻訳も使う場合は次の例を選びます。

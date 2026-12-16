@@ -82,3 +82,17 @@ endforeach()
 
 add_custom_target(WhisperCaption-WASAPI-runtime ALL DEPENDS ${_runtime_outputs})
 add_dependencies(WhisperCaption-WASAPI WhisperCaption-WASAPI-runtime)
+
+# Unit tests of the header-only helpers. Build them with the app, then run
+# ctest --test-dir <build folder> (add -C Release with a multi-config generator).
+enable_testing()
+foreach(test_name AudioBuffer CaptionTiming Resampler)
+    add_executable(test-${test_name} tests/${test_name}.cpp)
+    target_compile_features(test-${test_name} PRIVATE cxx_std_20)
+    target_compile_options(test-${test_name} PRIVATE /utf-8 /W4)
+    set_target_properties(test-${test_name} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    add_test(NAME ${test_name} COMMAND test-${test_name})
+endforeach()
+add_test(NAME setup COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/setup.ps1")

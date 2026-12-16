@@ -528,10 +528,12 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	unsigned generation = ~0u, epoch = 0;
 
 	for (;;) {
+		bool beforeGap = false; // The window ends at a gap: commit it before the reset.
 		{
 			std::unique_lock lock(m_Mutex);
 			m_Changed.wait(lock, [&] {
-				return m_Stop || m_Generation != generation || m_Epoch != epoch || m_Buffer.Size() >= step * 3;
+				return m_Stop || m_Generation != generation || m_Epoch != epoch
+					|| m_Buffer.Size() >= step * 3 || m_Buffer.GapPending();
 			});
 			if (m_Stop)
 				return;
@@ -554,6 +556,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			}
 			if (m_Buffer.Dropped() || m_Buffer.Discontinuous()) {
 				// A gap breaks both the filter history and the recognition window.
+				// After a discontinuity the window was already committed below.
 				windowStart += static_cast<long long>(window.size()) + m_Buffer.Dropped() / 3;
 				window.clear();
 				filter = Decimator();
@@ -561,7 +564,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				m_Result.Partial.clear();
 				m_Dirty = true;
 			}
-			m_Buffer.Read(input);
+			beforeGap = m_Buffer.Read(input);
 			windowEndTime = m_PushedAt;
 		}
 		for (size_t i = 0; i < input.size(); i += 3)
@@ -603,7 +606,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		// With frequent inference a short pause inside a sentence can land
 		// exactly on the end of a window. Give it a little more context.
 		const size_t pause = translating && step < SampleRate ? SampleRate * 95 / 100 : TailSamples;
-		bool commit = limit || (window.size() >= step * 2 && quiet(pause));
+		// Before a gap, commit what was heard: the window is reset next.
+		bool commit = beforeGap || limit || (window.size() >= step * 2 && quiet(pause));
 
 		abort.Expected = generation;
 		abort.ExpectedEpoch = epoch;
@@ -653,7 +657,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			segments.push_back({t0, t1, clock, std::move(segment)});
 		}
 
-		if (translating && commit && !limit && !segments.empty()
+		if (translating && commit && !limit && !beforeGap && !segments.empty()
 				&& !CaptionTiming::SentenceEnd(segments.back().Text) && !quiet(SampleRate * 11 / 10))
 			commit = false;
 
