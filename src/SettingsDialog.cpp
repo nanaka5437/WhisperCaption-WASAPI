@@ -3,6 +3,7 @@
 #include <Darkmodelib.h>
 
 #include <commdlg.h>
+#include <cderr.h>
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -38,6 +39,61 @@ std::wstring Trim(const std::wstring& value)
         value.substr(start, value.find_last_not_of(L" \t") - start + 1);
 }
 
+std::wstring StripOuterQuotes(std::wstring value)
+{
+    value = Trim(value);
+    if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
+        value = Trim(value.substr(1, value.size() - 2));
+    return value;
+}
+
+bool HasInvalidPathChars(const std::wstring& value)
+{
+    return value.find_first_of(L"\"<>|*?\r\n") != value.npos;
+}
+
+std::wstring RelativeIfUnderBase(const std::filesystem::path& selected,
+    const std::filesystem::path& baseDirectory)
+{
+    std::error_code error;
+    const auto normSelected = std::filesystem::weakly_canonical(selected, error);
+    const auto normBase = std::filesystem::weakly_canonical(baseDirectory, error);
+    const auto& sel = error ? selected.lexically_normal() : normSelected;
+    const auto& base = error ? baseDirectory.lexically_normal() : normBase;
+
+    auto selIt = sel.begin();
+    auto baseIt = base.begin();
+    for (; baseIt != base.end(); ++baseIt, ++selIt) {
+        if (baseIt->empty() || *baseIt == L".")
+            continue;
+        if (selIt == sel.end())
+            return selected.wstring();
+        const auto a = selIt->wstring();
+        const auto b = baseIt->wstring();
+        if (CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) != CSTR_EQUAL)
+            return selected.wstring();
+    }
+    std::filesystem::path relative;
+    for (; selIt != sel.end(); ++selIt)
+        relative /= *selIt;
+    if (!relative.empty() && *relative.begin() != L"..")
+        return relative.wstring();
+    return selected.wstring();
+}
+
+void SetDialogControlEnabled(HWND dialog, int controlId, bool enabled, int fallbackId)
+{
+    HWND control = GetDlgItem(dialog, controlId);
+    if (!control)
+        return;
+    if (!enabled && GetFocus() == control) {
+        HWND fallback = GetDlgItem(dialog, fallbackId);
+        if (fallback && IsWindowEnabled(fallback))
+            SendMessageW(dialog, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(fallback), TRUE);
+    }
+    EnableWindow(control, enabled);
+}
+
 struct SettingsDraft {
     HINSTANCE Instance;
     const std::filesystem::path& Path;
@@ -51,9 +107,10 @@ void ShowSource(HWND window, const SettingsDraft& draft)
 {
     const bool desktop = draft.Settings.Application.empty();
     SetDlgItemTextW(window, IDC_SETTINGS_SOURCE, AudioSourceLabel(draft.Settings, draft.Target).c_str());
-    EnableWindow(GetDlgItem(window, IDC_SETTINGS_OUTPUT), desktop);
-    EnableWindow(GetDlgItem(window, IDC_SETTINGS_CHOOSE_APP), draft.ProcessLoopback);
-    EnableWindow(GetDlgItem(window, IDC_SETTINGS_DESKTOP), !desktop);
+    SetDialogControlEnabled(window, IDC_SETTINGS_OUTPUT, desktop, IDC_SETTINGS_CHOOSE_APP);
+    SetDialogControlEnabled(window, IDC_SETTINGS_CHOOSE_APP, draft.ProcessLoopback, IDOK);
+    SetDialogControlEnabled(window, IDC_SETTINGS_DESKTOP, !desktop,
+        draft.ProcessLoopback ? IDC_SETTINGS_CHOOSE_APP : IDC_SETTINGS_OUTPUT);
 }
 
 void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
@@ -74,7 +131,7 @@ void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
     translation.ServerArgs = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_ARGS)));
     translation.Both = IsDlgButtonChecked(window, IDC_TRANSLATION_BOTH) == BST_CHECKED;
     translation.TranslateGemma = IsDlgButtonChecked(window, IDC_TRANSLATION_GEMMA) == BST_CHECKED;
-    const auto port = ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_PORT));
+    const auto port = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_PORT)));
     translation.Port = port.empty() || port.size() > 5 || port.find_first_not_of(L"0123456789") != port.npos
         ? 0 : std::stoi(port);
 }
@@ -134,8 +191,21 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         case IDOK: {
             auto next = draft->Settings;
             ReadDialog(window, *draft, next);
-            const auto* error = TranslationSettingsError(
-                next.ResolvedTranslation(draft->Path.parent_path()), next.Translation.Enabled);
+            const wchar_t* error = nullptr;
+            if (next.Translation.Enabled) {
+                error = TranslationSettingsError(
+                    next.ResolvedTranslation(draft->Path.parent_path()), true);
+            } else {
+                // When translation is disabled, do not block saving other settings on empty
+                // translation fields; only reject line breaks/oversized values and preserve a valid port.
+                if (!CleanValue(next.Translation.ServerArgs) || next.Translation.ServerArgs.size() > MaxArgsLength
+                        || !CleanValue(next.Translation.Server) || !CleanValue(next.Translation.ServerModel))
+                    error = L"起動引数またはサーバーのパスを確認してください。";
+                if (next.Translation.Port < 1 || next.Translation.Port > 65535)
+                    next.Translation.Port = (draft->Settings.Translation.Port >= 1
+                        && draft->Settings.Translation.Port <= 65535)
+                        ? draft->Settings.Translation.Port : TranslationSettings{}.Port;
+            }
             if (!error && !SaveAppSettings(draft->Path, next))
                 error = L"設定ファイルを保存できませんでした。";
             if (error) {
@@ -190,10 +260,29 @@ std::wstring ReadWindowText(HWND window)
 std::wstring ChooseExistingFile(HWND owner, const std::wstring& value, const wchar_t* filter,
     const std::filesystem::path& baseDirectory)
 {
-    const auto initial = ResolveAppPath(baseDirectory, value);
     std::wstring filename(MaxPathLength + 1, L'\0');
-    if (initial.size() < filename.size())
-        std::copy(initial.begin(), initial.end(), filename.begin());
+    std::wstring initialDir = baseDirectory.wstring();
+
+    const auto cleaned = StripOuterQuotes(value);
+    if (!cleaned.empty() && !HasInvalidPathChars(cleaned)) {
+        const auto resolved = ResolveAppPath(baseDirectory, cleaned);
+        if (!resolved.empty()) {
+            const std::filesystem::path candidate(resolved);
+            std::error_code error;
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                if (resolved.size() < filename.size())
+                    std::copy(resolved.begin(), resolved.end(), filename.begin());
+                if (candidate.has_parent_path())
+                    initialDir = candidate.parent_path().wstring();
+            } else if (std::filesystem::is_directory(candidate, error)) {
+                initialDir = candidate.wstring();
+            } else if (candidate.has_parent_path()
+                    && std::filesystem::is_directory(candidate.parent_path(), error)) {
+                initialDir = candidate.parent_path().wstring();
+            }
+        }
+    }
+
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = owner;
@@ -201,14 +290,17 @@ std::wstring ChooseExistingFile(HWND owner, const std::wstring& value, const wch
     dialog.lpstrFile = filename.data();
     dialog.nMaxFile = static_cast<DWORD>(filename.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    dialog.lpstrInitialDir = baseDirectory.c_str();
-    if (!GetOpenFileNameW(&dialog))
-        return {};
+    dialog.lpstrInitialDir = initialDir.empty() ? nullptr : initialDir.c_str();
+    if (!GetOpenFileNameW(&dialog)) {
+        if (CommDlgExtendedError() != FNERR_INVALIDFILENAME || filename[0] == L'\0')
+            return {};
+        filename[0] = L'\0';
+        dialog.lpstrInitialDir = baseDirectory.empty() ? nullptr : baseDirectory.c_str();
+        if (!GetOpenFileNameW(&dialog))
+            return {};
+    }
     const std::filesystem::path selected(filename.c_str());
-    const auto relative = selected.lexically_relative(baseDirectory);
-    if (!relative.empty() && *relative.begin() != L"..")
-        return relative.wstring();
-    return selected.wstring();
+    return RelativeIfUnderBase(selected, baseDirectory);
 }
 
 void FillLanguageSelection(HWND combo)

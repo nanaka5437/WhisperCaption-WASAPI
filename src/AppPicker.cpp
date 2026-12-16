@@ -24,11 +24,12 @@ void AddApp(std::vector<AudioApp>& apps, DWORD pid, std::wstring title = {})
 
     std::array<wchar_t, 32768> path;
     DWORD length = static_cast<DWORD>(path.size());
-    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
     if (!process)
         return;
     FILETIME created{}, exited{}, kernel{}, user{};
-    const bool readable = QueryFullProcessImageNameW(process, 0, path.data(), &length)
+    const bool readable = WaitForSingleObject(process, 0) == WAIT_TIMEOUT
+        && QueryFullProcessImageNameW(process, 0, path.data(), &length)
         && GetProcessTimes(process, &created, &exited, &kernel, &user);
     CloseHandle(process);
     if (!readable)
@@ -66,10 +67,14 @@ BOOL CALLBACK CollectWindow(HWND window, LPARAM parameter)
     if (!GetWindowTextW(window, title, ARRAYSIZE(title)))
         return TRUE;
     DWORD pid = 0;
-    if (GetClassNameW(window, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"ApplicationFrameWindow") == 0)
+    if (GetClassNameW(window, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"ApplicationFrameWindow") == 0) {
         EnumChildWindows(window, FindCoreWindow, reinterpret_cast<LPARAM>(&pid));
-    if (!pid)
+        // Do not register ApplicationFrameHost.exe when the hosted UWP CoreWindow is unavailable.
+        if (!pid)
+            return TRUE;
+    } else {
         GetWindowThreadProcessId(window, &pid);
+    }
     try {
         AddApp(*reinterpret_cast<std::vector<AudioApp>*>(parameter), pid, title);
     } catch (...) {

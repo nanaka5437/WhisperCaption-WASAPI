@@ -16,18 +16,41 @@ std::wstring ReadText(const std::filesystem::path& path, const wchar_t* section,
 TranslationSettings ReadTranslation(const std::filesystem::path& path)
 {
     TranslationSettings settings;
+    const TranslationSettings defaults;
     auto number = [&](const wchar_t* key, int fallback = 0) {
         return GetPrivateProfileIntW(L"Translation", key, fallback, path.c_str());
     };
     auto text = [&](const wchar_t* key, const std::wstring& fallback = {}) {
         return ReadText(path, L"Translation", key, fallback);
     };
+    auto trim = [](std::wstring value) {
+        const auto start = value.find_first_not_of(L" \t");
+        return start == value.npos ? std::wstring{}
+            : value.substr(start, value.find_last_not_of(L" \t") - start + 1);
+    };
     settings.Enabled = number(L"Enabled") != 0;
     settings.Both = number(L"ShowOriginal") != 0;
     settings.TranslateGemma = number(L"TranslateGemma") != 0;
-    settings.Port = static_cast<int>(std::clamp(number(L"Port", settings.Port), 1u, 65535u));
-    settings.Target = text(L"TargetLanguage", settings.Target);
-    settings.Model = text(L"Model", settings.Model);
+
+    const auto portText = trim(text(L"Port"));
+    if (!portText.empty() && portText.size() <= 5
+            && portText.find_first_not_of(L"0123456789") == portText.npos) {
+        const int parsed = std::stoi(portText);
+        if (parsed >= 1 && parsed <= 65535)
+            settings.Port = parsed;
+    }
+
+    constexpr std::wstring_view languageChars = L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    const auto target = trim(text(L"TargetLanguage", defaults.Target));
+    settings.Target = !target.empty() && target.size() <= 32
+            && target.find_first_not_of(languageChars) == target.npos
+        ? target : defaults.Target;
+
+    const auto model = trim(text(L"Model", defaults.Model));
+    settings.Model = !model.empty() && model.size() <= 128
+            && model.find_first_of(L"\"\r\n") == model.npos
+        ? model : defaults.Model;
+
     settings.Server = text(L"Server");
     settings.ServerModel = text(L"ServerModel");
     settings.ServerArgs = text(L"ServerArgs", settings.ServerArgs);
@@ -116,21 +139,49 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& setti
     append(L"LogTopmost", settings.LogTopmost ? L"1" : L"0");
 
     // Replace every section together, after writing the complete UTF-16 file.
-    wchar_t temporary[MAX_PATH]{};
-    if (!GetTempFileNameW(path.parent_path().c_str(), L"wca", 0, temporary))
-        return false;
-    const HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    bool saved = false;
-    if (file != INVALID_HANDLE_VALUE) {
-        const DWORD bytes = static_cast<DWORD>(contents.size() * sizeof(wchar_t));
-        DWORD written = 0;
-        saved = WriteFile(file, contents.data(), bytes, &written, nullptr)
-            && written == bytes && FlushFileBuffers(file);
-        CloseHandle(file);
+    const auto parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(L".");
+    const auto base = path.filename().wstring();
+    const DWORD pid = GetCurrentProcessId();
+    const ULONGLONG tick = GetTickCount64();
+    HANDLE file = INVALID_HANDLE_VALUE;
+    std::filesystem::path temporary;
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        temporary = parent / (base + L".tmp." + std::to_wstring(pid) + L"."
+            + std::to_wstring(tick) + L"." + std::to_wstring(attempt));
+        file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE)
+            break;
+        if (GetLastError() != ERROR_FILE_EXISTS)
+            return false;
     }
-    if (saved && MoveFileExW(temporary, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+
+    bool saved = true;
+    const auto* raw = reinterpret_cast<const char*>(contents.data());
+    size_t remaining = contents.size() * sizeof(wchar_t);
+    size_t offset = 0;
+    while (remaining > 0) {
+        const DWORD chunk = static_cast<DWORD>((std::min)(remaining, static_cast<size_t>(1024 * 1024)));
+        DWORD written = 0;
+        if (!WriteFile(file, raw + offset, chunk, &written, nullptr) || written == 0) {
+            saved = false;
+            break;
+        }
+        offset += written;
+        remaining -= written;
+    }
+    if (saved)
+        saved = FlushFileBuffers(file) != FALSE;
+    CloseHandle(file);
+
+    if (saved && MoveFileExW(temporary.c_str(), path.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        // Flush Windows' per-process INI cache so subsequent reads see the new file.
+        WritePrivateProfileStringW(nullptr, nullptr, nullptr, path.c_str());
         return true;
-    DeleteFileW(temporary);
+    }
+    DeleteFileW(temporary.c_str());
     return false;
 }
