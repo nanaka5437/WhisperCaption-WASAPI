@@ -8,6 +8,9 @@ WhisperCaption-WASAPI の音声認識モデルと、任意で翻訳サーバー�
 powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destination .\out\cuda -Translation
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Model small -Backend cpu -Translation
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Parakeet
+    # Whisper の代わりに Parakeet (日本語専用) と Silero VAD のモデルを使う。-Model は無視する
 #>
 [CmdletBinding()]
 param(
@@ -17,6 +20,8 @@ param(
     # Whisper のモデル。GPU なら large-v3-turbo-q5_0、CPU だけなら small か medium
     [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo-q8_0', 'large-v3-turbo', 'medium', 'small')]
     [string]$Model = 'large-v3-turbo-q5_0',
+    # Whisper の代わりに Parakeet (日本語専用。CPU でも速い) を使う。speech.cpp 入りのビルドが必要
+    [switch]$Parakeet,
     # llama-server と翻訳モデルも用意し、翻訳を有効にする
     [switch]$Translation,
     # 翻訳モデル。translategemma は TranslateGemma 4B、plamo は PLaMo 3 Translate 0.8B
@@ -42,6 +47,16 @@ $WhisperModels = @{
     'medium'              = '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208'
     'small'               = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
 }
+# Parakeet TDT-CTC 0.6B ja (NVIDIA, CC-BY-4.0) and Silero VAD (MIT) in
+# speech.cpp's GGUF format, at pinned revisions.
+$ParakeetModels = @(
+    @{ Name = 'parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf'
+       Url  = 'https://huggingface.co/sakasegawa/parakeet-tdt_ctc-0.6b-ja-GGUF/resolve/a9bbd064d7bfb57804f5a919bb0446292e600e0d/parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf'
+       Hash = '6ff90c5240f0778dfb44816916eb3c8e634645e120170d6ae43c0f50a11d79d0' },
+    @{ Name = 'silero-vad-309K-v6.2-F32.gguf'
+       Url  = 'https://huggingface.co/sakasegawa/silero-vad-GGUF/resolve/7fcb7aa2a70c312f8579fc987b3e1cdecf9321ca/silero-vad-309K-v6.2-F32.gguf'
+       Hash = '2fc312514e5fc4fa4ffd02b25c76a4853fa4130e8fb9777d01502183b01238cb' }
+)
 $LlamaPackages = @{
     'cuda-13.5' = @(
         @{ Name = "llama-$LlamaBuild-bin-win-cuda-13.5-x64.zip"; Hash = 'a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a' },
@@ -185,6 +200,17 @@ if ($Build) {
             Copy-Item -LiteralPath $dll.FullName -Destination $folder -Force
         }
     }
+    # speech.cpp's DLLs (Parakeet) have a folder of their own: its ggml is not
+    # whisper.cpp's. The destination gets the build's set, or none.
+    $speechSource = Join-Path $source 'speech'
+    $speechTarget = Join-Path $folder 'speech'
+    if ($speechSource -ne $speechTarget) {
+        if (Test-Path -LiteralPath $speechTarget) { Remove-Item -LiteralPath $speechTarget -Recurse -Force }
+        if (Test-Path -LiteralPath (Join-Path $speechSource 'speech.dll') -PathType Leaf) {
+            [IO.Directory]::CreateDirectory($speechTarget) | Out-Null
+            Copy-Item -Path (Join-Path ([Management.Automation.WildcardPattern]::Escape($speechSource)) '*.dll') -Destination $speechTarget -Force
+        }
+    }
     if ($source -ne $folder) {
         # A ggml backend from another build (ggml-cuda.dll, ggml-vulkan.dll) may not
         # match the new ggml-base.dll, so the destination gets the build's backends only.
@@ -198,9 +224,20 @@ if ($Build) {
 }
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "対象の EXE がありません: $app" }
 
-Write-Host "Whisper のモデル ($Model)"
-$modelFile = "ggml-$($Model.ToLowerInvariant()).bin"
-Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFile" (Join-Path $folder $modelFile) $WhisperModels[$Model]
+if ($Parakeet) {
+    if (-not (Test-Path -LiteralPath (Join-Path $folder 'speech\speech.dll') -PathType Leaf)) {
+        throw "Parakeet 用の speech.dll がありません: $(Join-Path $folder 'speech')。speech.cpp 入りのビルドを -Build でコピーしてください。"
+    }
+    Write-Host 'Parakeet と Silero VAD のモデル'
+    foreach ($file in $ParakeetModels) {
+        Get-Verified $file.Url (Join-Path $folder $file.Name) $file.Hash
+    }
+    $modelFile = $ParakeetModels[0].Name
+} else {
+    Write-Host "Whisper のモデル ($Model)"
+    $modelFile = "ggml-$($Model.ToLowerInvariant()).bin"
+    Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFile" (Join-Path $folder $modelFile) $WhisperModels[$Model]
+}
 
 if ($Translation) {
     $models = Join-Path $folder 'models'
@@ -309,6 +346,9 @@ try {
         [IO.File]::WriteAllText($tempIni, '', [Text.Encoding]::Unicode)
     }
     Set-ProfileValue Recognition Model $modelFile
+    # The app's default VadModel is the one downloaded here.
+    [WasapiSetup.Profile]::WritePrivateProfileString('Recognition', 'VadModel',
+        [System.Management.Automation.Language.NullString]::Value, $tempIni) | Out-Null
     if ($Translation) {
         Set-ProfileValue Translation Enabled '1'
         Set-ProfileValue Translation TranslationFormat $TranslationModel

@@ -325,8 +325,13 @@ void Recognizer::Run(RecognizerSettings settings)
 {
 	std::unique_ptr<Engine> engine;
 	try {
-		engine = CreateWhisperEngine();
-		if (engine->Load(settings, [this](const std::wstring &status) { SetStatus(status); })) {
+		// The model file chooses the engine: *.gguf is speech.cpp's (Parakeet).
+		const auto &model = settings.Model;
+		const bool speech = model.size() > 5 && !_wcsicmp(model.c_str() + model.size() - 5, L".gguf");
+		engine = speech ? CreateSpeechEngine() : CreateWhisperEngine();
+		if (!engine) {
+			SetStatus(L"この WhisperCaption WASAPI は Parakeet（*.gguf）に対応していません", true);
+		} else if (engine->Load(settings, [this](const std::wstring &status) { SetStatus(status); })) {
 			{
 				std::lock_guard lock(m_Mutex);
 				m_Device = engine->Gpu() ? L" (GPU)" : L" (CPU)";

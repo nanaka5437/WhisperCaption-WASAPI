@@ -102,6 +102,9 @@ AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstrin
         theme == L"light" ? AppTheme::Light : AppTheme::System;
     settings.LogTopmost = GetPrivateProfileIntW(L"Appearance", L"LogTopmost", 0, path.c_str()) != 0;
     settings.Model = ReadText(path, L"Recognition", L"Model", defaultModel);
+    settings.VadModel = ReadText(path, L"Recognition", L"VadModel", DefaultVadModel);
+    if (settings.VadModel.empty())
+        settings.VadModel = DefaultVadModel;
     const auto language = ReadText(path, L"Recognition", L"Language", L"ja");
     settings.Language = language == L"en" ? "en" : language == L"auto" ? "auto" : "ja";
     settings.Gpu = GetPrivateProfileIntW(L"Recognition", L"Gpu", 1, path.c_str()) != 0;
@@ -123,6 +126,9 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& setti
         contents += L"\"\r\n";
     };
     append(L"Model", settings.Model);
+    // Only a VAD model other than setup.ps1's: none of the dialogs shows it.
+    if (settings.VadModel != DefaultVadModel)
+        append(L"VadModel", settings.VadModel);
     append(L"Language", settings.Language == "en" ? L"en" : settings.Language == "auto" ? L"auto" : L"ja");
     append(L"Gpu", settings.Gpu ? L"1" : L"0");
     contents += L"\r\n[Audio]\r\n";

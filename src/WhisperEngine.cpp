@@ -1,5 +1,9 @@
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -125,6 +129,12 @@ public:
 	bool Load(const RecognizerSettings &settings, const std::function<void(const std::wstring &)> &status) override
 	{
 		m_Settings = settings;
+		// speech.cpp's ggml.dll and whisper.cpp's have the same names: a process
+		// can hold only one of them.
+		if (GetModuleHandleW(L"speech.dll")) {
+			status(L"Whisper のモデルに切り替えるにはアプリを再起動してください（Parakeet を読み込み済み）");
+			return false;
+		}
 		// whisper.dll and ggml.dll are delay-loaded. Load them from the app's
 		// own folder so that their dependencies resolve there too.
 		if (!LoadWhisper(settings.Directory)) {

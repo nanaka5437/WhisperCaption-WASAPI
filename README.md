@@ -19,7 +19,9 @@ CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を�
 
 AMD や Intel の GPU・APU（NVIDIA も可）で使う場合は [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) を導入し、`-DGGML_VULKAN=ON` を追加します。`ggml-vulkan.dll` は実行時に読み込まれ、グラフィックドライバーに含まれる Vulkan ドライバーを使います。Vulkan ドライバーのない PC や `GPU を使う` をオフにした場合は CPU で認識します。CUDA 版と同様に、Vulkan 版も別フォルダーにビルドして配置してください。
 
-テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。
+日本語専用の Parakeet エンジンを入れる場合は、[speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT）の Windows 用リリース `speech-<版>-windows-x64-vulkan.zip` を展開し、構成時に `-DSPEECH_CPP_DIR=<展開したフォルダー>` を追加します。speech.cpp の DLL は EXE の隣の `speech\` フォルダーに置かれます。speech.cpp は whisper.cpp と同じ名前の `ggml.dll` を持つため、1 つのプロセスではどちらか一方のエンジンだけを使えます。エンジンを切り替えたときはアプリを再起動してください。
+
+テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。`-DWHISPERCAPTION_TEST_SPEECH_MODEL`、`_VAD`、`_WAV`、`_EXPECT` を指定すると、Parakeet で日本語の WAV を認識する `transcribe_speech` も追加されます。
 
 ## モデルと翻訳サーバーのセットアップ
 
@@ -37,16 +39,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destina
 ```
 
 - `-Model` は `large-v3-turbo-q5_0`（既定）、`large-v3-turbo-q8_0`、`large-v3-turbo`、`medium`、`small` から選択します。EXE の隣に配置し、選択モデルを更新します。
+- `-Parakeet` は Whisper の代わりに [Parakeet TDT-CTC 0.6B ja](https://huggingface.co/nvidia/parakeet-tdt_ctc-0.6b-ja)（NVIDIA、CC-BY-4.0）の Q8_0 と、発話の区間を見つける [Silero VAD](https://github.com/snakers4/silero-vad)（MIT）を speech.cpp の GGUF 形式で配置し、Parakeet を使う設定にします。日本語専用で、CPU でも軽く動きます。speech.cpp 入りのビルドが必要です。`-Model` は無視します。
 - `-Translation` は llama.cpp b13171 を `llama.cpp\` に、翻訳モデルを `models\` に配置し、自動起動と翻訳を有効にします。翻訳モデルは `-TranslationModel` で選びます。既定は TranslateGemma 4B Q4_K_M（約 2.5 GB）で、`plamo` は [PLaMo 3 Translate 0.8B](#plamo-3-translate-を使う) Q4_K_M（約 0.57 GB）です。既存のポートと翻訳先は維持します。新規設定はポート 18082、翻訳先 ja です。省略時は翻訳設定を変更しません。
 - `-Backend` は翻訳サーバー用です。`auto`（既定）は NVIDIA ドライバーに応じて `cuda-13.5`（R580 以降）または `cuda-12.4`（527.41 以降）を選び、未対応ドライバーや非 NVIDIA 環境では `vulkan` を選びます。`cpu` も指定できます。Whisper 用 CUDA ランタイムは別途必要です。
 - `-ExeName 字幕.TV.exe` のように改名した EXE を指定できます。モデルとサーバーの相対パスを EXE と同名の INI に保存します。
-- `-Build .\build\Release` は EXE と DLL を配置先へコピーし、別フォルダーへ再配置する場合はビルド元に存在しない古い `ggml-*.dll` を削除します。Ninja の場合は実際に EXE があるフォルダーを指定します。リポジトリの `scripts\setup.ps1` の既定の配置先は `out` です。
+- `-Build .\build\Release` は EXE と DLL（speech.cpp 入りなら `speech\` も）を配置先へコピーし、別フォルダーへ再配置する場合はビルド元に存在しない古い `ggml-*.dll` と `speech\` を削除します。Ninja の場合は実際に EXE があるフォルダーを指定します。リポジトリの `scripts\setup.ps1` の既定の配置先は `out` です。
 
 ダウンロードは SHA-256 で検証し、ハッシュの合う既存モデルは再利用します。同じ版とバックエンドをセットアップ済みで必要なファイルがある場合はサーバーを再利用します。手動配置したサーバーなどを入れ替えるときは、以前のフォルダーを `llama-server-backup-*` に残します。不要になったバックアップは手動で削除できます。
 
 ## 使い方
 
-1. `参照…` でモデルの `.bin` を選択します。実行ファイルと同じ場所に `ggml-base.bin` があれば自動で入力されます。日本語や自動検出には多言語モデルを使ってください。
+1. `参照…` で音声認識モデルを選択します。Whisper は `.bin`、Parakeet は `.gguf` です。実行ファイルと同じ場所に `ggml-base.bin` があれば自動で入力されます。日本語や自動検出には多言語モデルを使ってください。Parakeet は認識言語の設定によらず日本語を認識します。
 2. 出力デバイスと認識言語を選択し、`開始` を押します。字幕は操作ウィンドウのあるモニターの下部に出ます。字幕ウィンドウ上でのクリックは背後のアプリに届きます。
 3. 出力先を変える場合は停止し、`更新` で一覧を読み直してから再開します。`Windows の既定の出力` は開始時に解決します。
 
@@ -88,8 +91,8 @@ PLaMo 3 Translate は [PLaMo Community License](https://plamo.preferredai.jp/inf
 
 ## 設定ファイル
 
-`設定…` から、Whisper モデル、認識言語、GPU、出力デバイスまたは対象ソフト、翻訳の設定を編集できます。`OK` で起動した実行ファイルと同じフォルダーに、拡張子だけを `.ini` に変えた名前でまとめて保存します。`WhisperCaption-WASAPI.exe` は `WhisperCaption-WASAPI.ini`、`字幕.TV.exe` は `字幕.TV.ini` を読み書きします。改名後も設定を引き継ぐには、INI ファイルも同じ名前に変更してください。メイン画面での変更も同じファイルに保存されます。対象ソフトは実行ファイルのパスとウィンドウ名で記録します。
+`設定…` から、音声認識モデル、認識言語、GPU、出力デバイスまたは対象ソフト、翻訳の設定を編集できます。`OK` で起動した実行ファイルと同じフォルダーに、拡張子だけを `.ini` に変えた名前でまとめて保存します。`WhisperCaption-WASAPI.exe` は `WhisperCaption-WASAPI.ini`、`字幕.TV.exe` は `字幕.TV.ini` を読み書きします。改名後も設定を引き継ぐには、INI ファイルも同じ名前に変更してください。メイン画面での変更も同じファイルに保存されます。対象ソフトは実行ファイルのパスとウィンドウ名で記録します。
 
-`[Recognition]` の `Model` と `[Translation]` の `Server`、`ServerModel` は、絶対パスと起動した EXE のフォルダーを基準とする相対パスに対応します。例として `models\speech.bin` や `..\models\translation.gguf` を指定できます。「参照…」で EXE と同じフォルダーかその配下のファイルを選ぶと相対パスで保存します。手入力したパスはそのまま保存します。例えば `Server="llama.cpp\llama-server.exe"` で自動起動できます。`Server` が空欄の場合は起動済みのサーバーに接続します。
+`[Recognition]` の `Model`、`VadModel`（Parakeet 用の Silero VAD。既定は `silero-vad-309K-v6.2-F32.gguf`）と `[Translation]` の `Server`、`ServerModel` は、絶対パスと起動した EXE のフォルダーを基準とする相対パスに対応します。例として `models\speech.bin` や `..\models\translation.gguf` を指定できます。「参照…」で EXE と同じフォルダーかその配下のファイルを選ぶと相対パスで保存します。手入力したパスはそのまま保存します。例えば `Server="llama.cpp\llama-server.exe"` で自動起動できます。`Server` が空欄の場合は起動済みのサーバーに接続します。
 
 旧版の `translation.ini` は、新しい設定ファイルがないときに読み継ぎます。CPU 版と CUDA 版を別フォルダーに置いた場合は、それぞれのフォルダーに設定が保存されます。

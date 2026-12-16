@@ -49,6 +49,29 @@ target_link_libraries(WhisperCaption-WASAPI PRIVATE darkmodelib whisper ggml del
     ole32 uuid comdlg32 dwmapi gdi32 mmdevapi user32)
 target_link_options(WhisperCaption-WASAPI PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
 
+# speech.cpp (https://github.com/nyosegawa/speech.cpp) runs Parakeet with
+# Silero VAD. Its release archive for Windows (speech-<version>-windows-x64-vulkan.zip),
+# extracted, has speech.h, speech.lib and the DLLs. Empty: built without it.
+set(SPEECH_CPP_DIR "" CACHE PATH "Extracted speech.cpp release for Windows x64. Empty: no Parakeet engine.")
+if(SPEECH_CPP_DIR)
+    foreach(file speech.h speech.lib speech.dll ggml.dll ggml-base.dll)
+        if(NOT EXISTS "${SPEECH_CPP_DIR}/${file}")
+            message(FATAL_ERROR "${file} not found in SPEECH_CPP_DIR (${SPEECH_CPP_DIR})")
+        endif()
+    endforeach()
+endif()
+# Adds the Parakeet engine to a target that has the Recognizer.
+function(add_speech_engine target)
+    if(SPEECH_CPP_DIR)
+        target_sources(${target} PRIVATE src/SpeechEngine.cpp)
+        target_include_directories(${target} PRIVATE "${SPEECH_CPP_DIR}")
+        target_compile_definitions(${target} PRIVATE WHISPERCAPTION_SPEECH SPEECH_SHARED)
+        target_link_libraries(${target} PRIVATE "${SPEECH_CPP_DIR}/speech.lib")
+        target_link_options(${target} PRIVATE /DELAYLOAD:speech.dll)
+    endif()
+endfunction()
+add_speech_engine(WhisperCaption-WASAPI)
+
 get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(_is_multi_config)
     set(_app_output_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
@@ -85,6 +108,23 @@ foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
     endif()
 endforeach()
 
+# speech.cpp has its own ggml, a fork, in DLLs named as whisper.cpp's. They go
+# in the speech folder, and a process loads one engine or the other.
+if(SPEECH_CPP_DIR)
+    file(GLOB _speech_dlls "${SPEECH_CPP_DIR}/*.dll")
+    foreach(_dll ${_speech_dlls})
+        get_filename_component(_name "${_dll}" NAME)
+        set(_dll_dst "${_app_output_dir}/speech/${_name}")
+        add_custom_command(
+            OUTPUT "${_dll_dst}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_app_output_dir}/speech"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "${_dll_dst}"
+            DEPENDS "${_dll}"
+            VERBATIM)
+        list(APPEND _runtime_outputs "${_dll_dst}")
+    endforeach()
+endif()
+
 add_custom_target(WhisperCaption-WASAPI-runtime ALL DEPENDS ${_runtime_outputs})
 add_dependencies(WhisperCaption-WASAPI WhisperCaption-WASAPI-runtime)
 
@@ -102,11 +142,20 @@ endforeach()
 add_test(NAME setup COMMAND powershell -NoProfile -ExecutionPolicy Bypass
     -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/setup.ps1")
 
-# Transcription through the Recognizer and the WhisperEngine with a real model,
-# for example -DWHISPERCAPTION_TEST_MODEL=C:/models/ggml-base.en.bin.
+# Transcription through the Recognizer and an engine with a real model, for
+# example -DWHISPERCAPTION_TEST_MODEL=C:/models/ggml-base.en.bin. Each test is
+# a process of its own, as a process can load only one engine.
 set(WHISPERCAPTION_TEST_MODEL "" CACHE FILEPATH
     "ggml model for the transcription tests (an English or multilingual one). Empty: no test.")
-if(WHISPERCAPTION_TEST_MODEL)
+# The Parakeet engine, with its own model, VAD model and Japanese speech.
+set(WHISPERCAPTION_TEST_SPEECH_MODEL "" CACHE FILEPATH
+    "speech.cpp recognition model for the Parakeet tests (e.g. parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf). Empty: no test.")
+set(WHISPERCAPTION_TEST_SPEECH_VAD "" CACHE FILEPATH "Silero VAD model of speech.cpp for those tests")
+set(WHISPERCAPTION_TEST_SPEECH_WAV "" CACHE FILEPATH "16 kHz mono 16-bit WAV for those tests")
+set(WHISPERCAPTION_TEST_SPEECH_EXPECT "" CACHE STRING "A word the transcript of that WAV must contain")
+set(WHISPERCAPTION_TEST_SPEECH_GAP "" CACHE STRING
+    "Seconds into a sentence of that WAV to cut it at, and a word before the cut, as 3.2;word. Empty: no gap test.")
+if(WHISPERCAPTION_TEST_MODEL OR (SPEECH_CPP_DIR AND WHISPERCAPTION_TEST_SPEECH_MODEL))
     add_executable(test-transcribe tests/Transcribe.cpp
         src/Recognizer.cpp src/WhisperEngine.cpp src/Translator.cpp)
     target_compile_features(test-transcribe PRIVATE cxx_std_20)
@@ -114,9 +163,12 @@ if(WHISPERCAPTION_TEST_MODEL)
     target_compile_options(test-transcribe PRIVATE /utf-8 /W4)
     target_link_libraries(test-transcribe PRIVATE whisper ggml delayimp windowsapp)
     target_link_options(test-transcribe PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
+    add_speech_engine(test-transcribe)
     set_target_properties(test-transcribe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
     add_dependencies(test-transcribe WhisperCaption-WASAPI-runtime)
+endif()
+if(WHISPERCAPTION_TEST_MODEL)
     set(_jfk "${WHISPER_CPP_DIR}/samples/jfk.wav")
     add_test(NAME transcribe COMMAND test-transcribe "${_app_output_dir}"
         "${WHISPERCAPTION_TEST_MODEL}" "${_jfk}" whole country)
@@ -125,4 +177,23 @@ if(WHISPERCAPTION_TEST_MODEL)
     add_test(NAME transcribe_gap COMMAND test-transcribe "${_app_output_dir}"
         "${WHISPERCAPTION_TEST_MODEL}" "${_jfk}" gap 6.5 country)
     set_tests_properties(transcribe transcribe_gap PROPERTIES TIMEOUT 300)
+endif()
+if(SPEECH_CPP_DIR AND WHISPERCAPTION_TEST_SPEECH_MODEL)
+    foreach(var WHISPERCAPTION_TEST_SPEECH_VAD WHISPERCAPTION_TEST_SPEECH_WAV WHISPERCAPTION_TEST_SPEECH_EXPECT)
+        if(NOT ${var})
+            message(FATAL_ERROR "WHISPERCAPTION_TEST_SPEECH_MODEL needs ${var}")
+        endif()
+    endforeach()
+    add_test(NAME transcribe_speech COMMAND test-transcribe "${_app_output_dir}"
+        "${WHISPERCAPTION_TEST_SPEECH_MODEL}" "${WHISPERCAPTION_TEST_SPEECH_WAV}" whole
+        "${WHISPERCAPTION_TEST_SPEECH_EXPECT}" "vad=${WHISPERCAPTION_TEST_SPEECH_VAD}" lang=ja)
+    set_tests_properties(transcribe_speech PROPERTIES TIMEOUT 300)
+    if(WHISPERCAPTION_TEST_SPEECH_GAP)
+        list(GET WHISPERCAPTION_TEST_SPEECH_GAP 0 _seconds)
+        list(GET WHISPERCAPTION_TEST_SPEECH_GAP 1 _word)
+        add_test(NAME transcribe_speech_gap COMMAND test-transcribe "${_app_output_dir}"
+            "${WHISPERCAPTION_TEST_SPEECH_MODEL}" "${WHISPERCAPTION_TEST_SPEECH_WAV}" gap ${_seconds}
+            "${_word}" "vad=${WHISPERCAPTION_TEST_SPEECH_VAD}" lang=ja)
+        set_tests_properties(transcribe_speech_gap PROPERTIES TIMEOUT 300)
+    endif()
 endif()

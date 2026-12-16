@@ -224,7 +224,7 @@ HWND App::Add(const wchar_t* type, const wchar_t* text, DWORD style,
 
 bool App::CreateControls()
 {
-    Add(L"STATIC", L"Whisper モデル", 0, 16, 14, 160, 18);
+    Add(L"STATIC", L"音声認識モデル（Whisper / Parakeet）", 0, 16, 14, 330, 18);
     m_settingsPath = ExecutablePath();
     m_settingsPath.replace_extension(L".ini");
     const auto defaultModel = m_settingsPath.parent_path() / L"ggml-base.bin";
@@ -257,9 +257,9 @@ bool App::CreateControls()
     Add(L"BUTTON", L"字幕を翻訳", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 218, 130, 26, TranslateCaptions);
     Add(L"BUTTON", L"設定…", WS_TABSTOP, 154, 218, 110, 26, SettingsOptions);
     Add(L"BUTTON", L"字幕ログ…", WS_TABSTOP, 276, 218, 110, 26, OpenLog);
-    Add(L"STATIC", L"Whisper モデルを選んで開始してください。", SS_LEFT,
+    Add(L"STATIC", L"音声認識モデルを選んで開始してください。", SS_LEFT,
         16, 262, 508, 38, Status);
-    m_statusText = L"Whisper モデルを選んで開始してください。";
+    m_statusText = L"音声認識モデルを選んで開始してください。";
     ApplyMainSettings();
 
     dmlib::setWindowEraseBgSubclass(m_window);
@@ -296,7 +296,7 @@ void App::PickModel()
 {
     ModalSiblingGuard guard(m_log);
     const auto file = ChooseExistingFile(m_window, ReadWindowText(GetDlgItem(m_window, Model)),
-        L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0", m_settingsPath.parent_path());
+        L"音声認識モデル (*.bin;*.gguf)\0*.bin;*.gguf\0すべてのファイル (*.*)\0*.*\0", m_settingsPath.parent_path());
     if (!file.empty()) {
         SetDlgItemTextW(m_window, Model, file.c_str());
         ReadMainSettings();
@@ -394,9 +394,10 @@ void App::Begin()
     settings.Translation = m_settings.ResolvedTranslation(directory);
     std::error_code error;
     if (!std::filesystem::is_regular_file(settings.Model, error)) {
-        SetStatus(L"読み込む Whisper モデル (.bin) を選んでください。");
+        SetStatus(L"読み込む音声認識モデル (.bin / .gguf) を選んでください。");
         return;
     }
+    settings.VadModel = ResolveAppPath(directory, m_settings.VadModel);
     if (m_settings.Translation.Enabled) {
         if (const auto* translationError = TranslationSettingsError(settings.Translation)) {
             SetStatus(translationError);

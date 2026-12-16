@@ -1,14 +1,20 @@
-// Integration test of the Recognizer and the WhisperEngine with a real model:
+// Integration test of the Recognizer and an engine with a real model:
 // a 16 kHz mono 16-bit WAV is pushed as 48 kHz audio, as the loopback capture
 // does, and the captions are checked.
-//   test-transcribe <dll folder> <model> <wav> whole <word> [gpu]
+//   test-transcribe <dll folder> <model> <wav> whole <word> [options]
 //     Pushes the whole WAV in real time, then silence: a caption has <word>.
-//   test-transcribe <dll folder> <model> <wav> gap <seconds> <word> [gpu]
+//   test-transcribe <dll folder> <model> <wav> gap <seconds> <word> [options]
 //     Pushes the first <seconds>, marks a gap and pushes silence: the audio
 //     before the gap is committed, so a caption has <word>.
+// Options: vad=<Silero VAD model> for a Parakeet model, lang=<language>
+// (default en), gpu=0 for the CPU.
 #undef NDEBUG
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -18,16 +24,17 @@
 #include "../src/Recognizer.h"
 
 namespace {
-std::wstring Wide(const char *text)
+// 16 kHz mono 16-bit PCM after a 44-byte header, raised to 48 kHz.
+// Prints a line as UTF-8.
+void Print(FILE *stream, const std::wstring &text)
 {
-	const int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-	std::wstring wide(length > 0 ? length - 1 : 0, L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, text, -1, wide.data(), length);
-	return wide;
+	const int length = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+	std::string utf8(length, '\0');
+	WideCharToMultiByte(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), utf8.data(), length, nullptr, nullptr);
+	std::fprintf(stream, "%s\n", utf8.c_str());
 }
 
-// 16 kHz mono 16-bit PCM after a 44-byte header, raised to 48 kHz.
-std::vector<short> Read48k(const char *path)
+std::vector<short> Read48k(const std::wstring &path)
 {
 	std::ifstream file(path, std::ios::binary);
 	std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
@@ -75,22 +82,39 @@ struct Session {
 };
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, wchar_t **argv) // Wide, for Japanese words and paths
 {
-	if (argc < 6)
-		return 2;
-	const std::string mode = argv[4];
-	const bool gap = mode == "gap";
-	const double seconds = gap ? std::atof(argv[5]) : 0;
-	const std::wstring word = Wide(argv[gap ? 6 : 5]);
-	const int gpuArg = gap ? 7 : 6;
-
+	// Captions are printed as UTF-8 (Print): whisper.cpp writes to stderr
+	// itself, so the streams stay narrow.
+	SetConsoleOutputCP(CP_UTF8);
 	RecognizerSettings settings;
-	settings.Directory = Wide(argv[1]);
-	settings.Model = Wide(argv[2]);
 	settings.Language = "en";
-	settings.Gpu = argc > gpuArg ? std::atoi(argv[gpuArg]) != 0 : true;
-	const auto audio = Read48k(argv[3]);
+	std::vector<std::wstring> args;
+	for (int i = 1; i < argc; ++i) {
+		const std::wstring arg = argv[i];
+		if (arg.rfind(L"vad=", 0) == 0)
+			settings.VadModel = arg.substr(4);
+		else if (arg.rfind(L"lang=", 0) == 0)
+		{
+			settings.Language.clear();
+			for (auto c : arg.substr(5)) // ASCII, such as ja
+				settings.Language.push_back(static_cast<char>(c));
+		}
+		else if (arg.rfind(L"gpu=", 0) == 0)
+			settings.Gpu = arg != L"gpu=0";
+		else
+			args.push_back(arg);
+	}
+	if (args.size() < 5)
+		return 2;
+	const bool gap = args[3] == L"gap";
+	if (gap && args.size() < 6)
+		return 2;
+	const double seconds = gap ? std::wcstod(args[4].c_str(), nullptr) : 0;
+	const std::wstring word = args[gap ? 5 : 4];
+	settings.Directory = args[0];
+	settings.Model = args[1];
+	const auto audio = Read48k(args[2]);
 	if (audio.empty())
 		return 3;
 
@@ -98,7 +122,7 @@ int main(int argc, char **argv)
 	session.Recognizer.Start(settings);
 	for (int i = 0; i < 1200 && session.Result.Status.rfind(L"認識中", 0) != 0; ++i) {
 		if (session.Result.Failed) {
-			std::fwprintf(stderr, L"failed: %ls\n", session.Result.Status.c_str());
+			Print(stderr, L"failed: " + session.Result.Status);
 			return 4;
 		}
 		Sleep(100);
@@ -120,7 +144,7 @@ int main(int argc, char **argv)
 	session.Poll();
 
 	for (const auto &cue : session.Cues)
-		std::wprintf(L"%ls --> %ls  %ls\n", cue.Start.c_str(), cue.End.c_str(), cue.Text.c_str());
+		Print(stdout, cue.Start + L" --> " + cue.End + L"  " + cue.Text);
 	for (const auto &cue : session.Cues) {
 		if (cue.End <= cue.Start) {
 			std::printf("cue duration is not positive\n");
@@ -128,7 +152,7 @@ int main(int argc, char **argv)
 		}
 	}
 	if (!session.Has(word)) {
-		std::wprintf(L"no caption has \"%ls\"\n", word.c_str());
+		Print(stdout, L"no caption has \"" + word + L"\"");
 		return 1;
 	}
 	return 0;

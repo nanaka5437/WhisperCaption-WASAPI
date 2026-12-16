@@ -39,7 +39,7 @@ CAPTION "WhisperCaption WASAPI の設定"
 FONT 9, "Yu Gothic UI"
 BEGIN
     GROUPBOX "認識と音声", -1, 10, 6, 344, 104
-    LTEXT "Whisper モデル", -1, 19, 24, 66, 11
+    LTEXT "認識モデル", -1, 19, 24, 66, 11
     EDITTEXT IDC_SETTINGS_MODEL, 88, 21, 206, 14, ES_AUTOHSCROLL | WS_TABSTOP
     PUSHBUTTON "参照…", IDC_SETTINGS_MODEL_BROWSE, 299, 21, 45, 14
     LTEXT "認識言語", -1, 19, 46, 66, 11

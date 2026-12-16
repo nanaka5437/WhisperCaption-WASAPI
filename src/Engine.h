@@ -60,3 +60,10 @@ public:
 
 // whisper.cpp, for a *.bin model.
 std::unique_ptr<Engine> CreateWhisperEngine();
+// speech.cpp (Parakeet) with Silero VAD, for a *.gguf model. Null when the
+// app was built without speech.cpp.
+#ifdef WHISPERCAPTION_SPEECH
+std::unique_ptr<Engine> CreateSpeechEngine();
+#else
+inline std::unique_ptr<Engine> CreateSpeechEngine() { return nullptr; }
+#endif

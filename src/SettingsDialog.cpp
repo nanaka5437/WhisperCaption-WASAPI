@@ -20,7 +20,7 @@ constexpr LanguageOption Languages[] = {
 };
 // TranslationFormat in the dialog, in its order.
 constexpr const wchar_t* FormatLabels[] = {L"汎用（指示文）", L"TranslateGemma", L"PLaMo 3 Translate"};
-constexpr wchar_t WhisperFilter[] =L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0";
+constexpr wchar_t ModelFilter[] = L"音声認識モデル (*.bin;*.gguf)\0*.bin;*.gguf\0すべてのファイル (*.*)\0*.*\0";
 
 bool IsLocalFile(const std::wstring& value)
 {
@@ -226,7 +226,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             EndDialog(window, IDCANCEL);
             return TRUE;
         case IDC_SETTINGS_MODEL_BROWSE:
-            Browse(window, IDC_SETTINGS_MODEL, WhisperFilter, draft->Path.parent_path());
+            Browse(window, IDC_SETTINGS_MODEL, ModelFilter, draft->Path.parent_path());
             return TRUE;
         case IDC_SETTINGS_CHOOSE_APP:
             if (draft->ProcessLoopback && PickAudioApp(window, draft->Instance, draft->Target)) {

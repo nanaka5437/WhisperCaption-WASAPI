@@ -96,6 +96,31 @@ Enabled="0"
     if ($backups.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $backups[0].FullName 'custom.txt'))) { throw 'Backup count or content mismatch' }
     if (@(Get-ChildItem -LiteralPath $folder -Directory | Where-Object { $_.Name -like 'llama-server-new-*' }).Count -ne 0) { throw 'Stale stage directory left behind' }
 
+    # Parakeet: needs the build's speech folder, then sets its model.
+    try {
+        & $run @params -Parakeet
+        throw 'Parakeet accepted without speech.dll'
+    } catch {
+        if ($_.Exception.Message -notlike '*speech.dll*') { throw }
+    }
+    $speechBuild = Join-Path $root 'speech'
+    [IO.Directory]::CreateDirectory($speechBuild) | Out-Null
+    foreach ($name in 'speech.dll','ggml.dll') { Set-Content -LiteralPath (Join-Path $speechBuild $name) -Value 'speech' }
+    $parakeetIni = (Get-Content -LiteralPath $ini -Raw).Replace('[Recognition]', "[Recognition]`r`nVadModel=`"old.gguf`"")
+    Set-Content -LiteralPath $ini -Value $parakeetIni -Encoding Unicode -NoNewline
+    & $run @params -Build $root -Parakeet
+    $parakeet = Get-Content -LiteralPath $ini -Raw
+    if (!$parakeet.Contains('Model="parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf"')) { throw 'Parakeet model not set' }
+    if ($parakeet.Contains('VadModel=')) { throw 'VadModel was not reset' }
+    foreach ($name in 'parakeet-tdt_ctc-0.6B-ja-Q8_0.gguf','silero-vad-309K-v6.2-F32.gguf','speech\speech.dll','speech\ggml.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $folder $name))) { throw "Parakeet file not placed: $name" }
+    }
+    # A build without speech.cpp takes its DLLs away.
+    Remove-Item -LiteralPath $speechBuild -Recurse -Force
+    & $run @params -Build $root
+    if (Test-Path -LiteralPath (Join-Path $folder 'speech')) { throw 'Stale speech folder was not removed' }
+    if (!(Get-Content -LiteralPath $ini -Raw).Contains('Model="ggml-small.bin"')) { throw 'Whisper model not restored' }
+
     # Bracket path + bracket EXE name + fresh INI defaults
     $bracketFolder = Join-Path $root '字幕 [v2]'
     & $run -Destination $bracketFolder -ExeName '字幕[1].exe' -Build $root -Backend 'cpu' -Model 'small' -Translation
