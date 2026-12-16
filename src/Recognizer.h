@@ -42,7 +42,9 @@ struct RecognizerSettings {
 	bool Gpu = true;
 	int StepMs = 1500;          // Interval between inferences
 	int LengthMs = 10000;       // Commit the window at this length at the latest
-	float SilenceLevel = 0.01f; // RMS below this is treated as silence
+	// RMS below this (about -50 dBFS) is treated as silence. Quieter speech
+	// above it is raised by automatic gain before inference.
+	float SilenceLevel = 0.003f;
 };
 
 // Recognition runs on the worker thread with whisper.cpp.

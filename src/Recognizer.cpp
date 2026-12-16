@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include "Recognizer.h"
+#include "AudioGain.h"
 #include "CaptionTiming.h"
 #include "whisper.h"
 #include "ggml-backend.h"
@@ -448,6 +449,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	Decimator filter;
 	std::vector<short> input;
 	std::vector<float> window;  // 16 kHz mono, the audio being recognized
+	std::vector<float> boosted; // window after automatic gain
 	long long windowStart = 0;  // Position of window[0] since the session started
 	unsigned long long windowEndTime = 0; // When the last sample of the window arrived
 	unsigned generation = ~0u, epoch = 0;
@@ -530,7 +532,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 
 		abort.Expected = generation;
 		abort.ExpectedEpoch = epoch;
-		if (whisper_full(ctx, params, window.data(), static_cast<int>(window.size())) != 0) {
+		const auto &audio = AudioGain::Apply(window, level, boosted);
+		if (whisper_full(ctx, params, audio.data(), static_cast<int>(audio.size())) != 0) {
 			// Aborted by Stop() or Reset(): the loop starts over. Otherwise drop
 			// this window so that a failure does not let it grow without limit.
 			if (!Abort(&abort))
