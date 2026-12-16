@@ -1,0 +1,193 @@
+# Builds the CPU, the CUDA and the Vulkan version, each with the Parakeet
+# engine (speech.cpp), and packs each into a zip with scripts/package.ps1.
+# A pushed tag v* publishes the zips as a GitHub release.
+# Run by hand (workflow_dispatch), or for a pull request that changes the
+# packaging, it only keeps the zips as workflow artifacts.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/actions/msvc/**'
+      - 'scripts/package.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, cuda, vulkan]
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      # NVIDIA's network installer for CUDA 12.9.1 (Authenticode: NVIDIA Corporation).
+      CUDA_INSTALLER: https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe
+      CUDA_INSTALLER_SHA256: de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072
+      # Turing, Ampere and Ada. Newer GPUs compile the Ada PTX when the app loads.
+      CUDA_ARCHITECTURES: 75-real;86-real;89
+      # LunarG's Vulkan SDK (glslc and the Vulkan headers and loader library for ggml-vulkan).
+      # SHA-256 from https://vulkan.lunarg.com/sdk/sha/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe.txt
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+      # speech.cpp's release for Windows (MIT), which runs Parakeet: speech.h,
+      # speech.lib and its DLLs, with ggml's CPU and Vulkan backends. Its
+      # LICENSE comes from the same tag.
+      SPEECH_VERSION: 0.18.1
+      SPEECH_SHA256: aa4221da68a04693195ee534a5370d54c0a5564728d98b71d80e46a391bf3695
+      SPEECH_LICENSE_SHA256: 688f8aca0abe167966d277ed00bd594a5a51b028a4fbc1516ff9de7ef05c521a
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Install CUDA 12.9
+        if: matrix.variant == 'cuda'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'cuda_network.exe'
+          curl.exe -fL --retry 3 -s -S -o $exe $env:CUDA_INSTALLER
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash $exe).Hash -ne $env:CUDA_INSTALLER_SHA256) { throw "SHA-256 mismatch: $exe" }
+          # Only what ggml-cuda needs to build.
+          $parts = 'nvcc', 'cudart', 'cublas', 'cublas_dev', 'thrust', 'nvml_dev' | ForEach-Object { "${_}_12.9" }
+          $process = Start-Process $exe -ArgumentList (@('-s') + $parts) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "CUDA installer failed ($($process.ExitCode))" }
+          $cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9'
+          if (-not (Test-Path "$cuda\bin\nvcc.exe")) { throw "nvcc.exe not found in $cuda" }
+          "CUDA_PATH=$cuda" >> $env:GITHUB_ENV
+          "$cuda\bin" >> $env:GITHUB_PATH
+
+      - name: Install the Vulkan SDK
+        if: matrix.variant == 'vulkan'
+        shell: pwsh
+        run: |
+          $name = "vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          $exe = Join-Path $env:RUNNER_TEMP $name
+          curl.exe -fL --retry 3 -s -S -o $exe "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/$name"
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash $exe).Hash -ne $env:VULKAN_SDK_SHA256) { throw "SHA-256 mismatch: $exe" }
+          $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          $process = Start-Process $exe -ArgumentList '--root', $sdk, '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($process.ExitCode))" }
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "glslc.exe not found in $sdk" }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
+
+      - name: Get speech.cpp
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'speech.zip'
+          $url = "https://github.com/nyosegawa/speech.cpp/releases/download/v$env:SPEECH_VERSION/speech-$env:SPEECH_VERSION-windows-x64-vulkan.zip"
+          curl.exe -fL --retry 3 -s -S -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+          if ((Get-FileHash $zip).Hash -ne $env:SPEECH_SHA256) { throw "SHA-256 mismatch: $url" }
+          $dir = Join-Path $env:RUNNER_TEMP 'speech'
+          Expand-Archive $zip -DestinationPath $dir
+          $license = Join-Path $dir 'LICENSE'
+          $url = "https://raw.githubusercontent.com/nyosegawa/speech.cpp/v$env:SPEECH_VERSION/LICENSE"
+          curl.exe -fL --retry 3 -s -S -o $license $url
+          if ($LASTEXITCODE -ne 0) { throw "Download failed: $url" }
+          if ((Get-FileHash $license).Hash -ne $env:SPEECH_LICENSE_SHA256) { throw "SHA-256 mismatch: $url" }
+          "SPEECH_CPP_DIR=$dir" >> $env:GITHUB_ENV
+
+      # CUDA 12.9 does not accept the newest MSVC: use the 14.44 toolset for it.
+      - uses: ./.github/actions/msvc
+        with:
+          toolset: ${{ matrix.variant == 'cuda' && '14.44' || '' }}
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $options = @('-B', 'build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DSPEECH_CPP_DIR=$env:SPEECH_CPP_DIR")
+          if ('${{ matrix.variant }}' -eq 'cuda') {
+            $options += '-DGGML_CUDA=ON', "-DCMAKE_CUDA_ARCHITECTURES=$env:CUDA_ARCHITECTURES"
+          } elseif ('${{ matrix.variant }}' -eq 'vulkan') {
+            $options += '-DGGML_VULKAN=ON'
+          }
+          cmake @options
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+
+      - name: Build
+        run: cmake --build build
+
+      # No model here: the unit tests and setup.ps1's test.
+      - name: ctest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        shell: pwsh
+        run: |
+          ./scripts/package.ps1 -Build build -Variant '${{ matrix.variant }}' -Version $env:VERSION `
+            -SpeechLicense (Join-Path $env:SPEECH_CPP_DIR 'LICENSE') -Output dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: WhisperCaption-WASAPI-${{ env.VERSION }}-${{ matrix.variant }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum *.zip > SHA256SUMS.txt
+          cat > notes.md <<'EOF'
+          ## ダウンロード
+
+          | ファイル | 内容 |
+          |---|---|
+          | `WhisperCaption-WASAPI-*-cuda.zip` | NVIDIA GPU（CUDA 12）版。GPU や CUDA ランタイムがない PC では CPU で認識します |
+          | `WhisperCaption-WASAPI-*-vulkan.zip` | AMD・Intel の GPU（Radeon 780M などの APU 内蔵 GPU を含む）向けの Vulkan 版。グラフィックドライバーの Vulkan ランタイムを使います。Vulkan 対応 GPU のない PC では CPU で認識します |
+          | `WhisperCaption-WASAPI-*-cpu.zip` | CPU 版 |
+
+          どれも Whisper（whisper.cpp）と、日本語専用で CPU でも速い Parakeet（[speech.cpp](https://github.com/nyosegawa/speech.cpp) v0.18.1）の両方のエンジンを含みます。Parakeet は Vulkan に対応した GPU で動きます。VC++ ランタイムも同梱しているので、別途インストールする必要はありません。
+
+          ## セットアップ
+
+          zip を展開したフォルダーで、次のどれかを実行します。音声認識のモデルをダウンロードし、設定ファイルに書き込みます。`-Translation` を付けると、ローカル翻訳用の llama-server と TranslateGemma も用意します。
+
+          ```bat
+          rem Whisper
+          powershell -ExecutionPolicy Bypass -File setup.ps1
+
+          rem Parakeet（日本語専用）
+          powershell -ExecutionPolicy Bypass -File setup.ps1 -Parakeet
+
+          rem 翻訳も使う
+          powershell -ExecutionPolicy Bypass -File setup.ps1 -Translation
+          ```
+
+          CUDA 版で GPU を使うには CUDA 12 のランタイム（`cudart64_12.dll`、`cublas64_12.dll`、`cublasLt64_12.dll`）が必要です。CUDA Toolkit 12.x をインストールするか、これらの DLL を `WhisperCaption-WASAPI.exe` と同じフォルダーに置いてください。
+
+          Vulkan 版に追加のランタイムは要りません。GPU が使われないときはグラフィックドライバーを更新してください。
+          EOF
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "WhisperCaption WASAPI $GITHUB_REF_NAME" --notes-file notes.md --generate-notes "${prerelease[@]}"

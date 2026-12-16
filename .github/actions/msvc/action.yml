@@ -1,0 +1,40 @@
+# Sets up the x64 MSVC environment (cl.exe, link.exe, Ninja) for later steps,
+# as the Developer Command Prompt does. Replaces ilammy/msvc-dev-cmd, which still runs on Node.js 20.
+name: MSVC environment
+description: Runs vcvarsall.bat x64 and exports its environment to later steps.
+inputs:
+  toolset:
+    description: MSVC toolset version for -vcvars_ver, such as 14.44. Empty for the newest.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        TOOLSET: ${{ inputs.toolset }}
+      run: |
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vs) { throw "Visual Studio with the C++ tools not found" }
+        $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+        $arguments = 'x64'
+        if ($env:TOOLSET) { $arguments += " -vcvars_ver=$env:TOOLSET" }
+        Write-Host "$vcvars $arguments"
+        # vcvarsall.bat calls vswhere.exe through PATH.
+        $env:PATH = "$(Split-Path $vswhere);$env:PATH"
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        $output = cmd /d /c "`"$vcvars`" $arguments && set"
+        if ($LASTEXITCODE -ne 0) { $output | Write-Host; throw "vcvarsall.bat failed ($LASTEXITCODE)" }
+        $errors = $output | Where-Object { $_ -match '^\[ERROR' }
+        if ($errors) { $errors | Write-Host; throw "vcvarsall.bat reported an error" }
+        foreach ($line in $output) {
+          if ($line -match '^([^=]+)=(.*)$' -and $before[$Matches[1]] -ne $Matches[2]) {
+            "$($Matches[1])=$($Matches[2])" >> $env:GITHUB_ENV
+          }
+        }
+        # Check that the tools are found with the new PATH.
+        $env:PATH = ($output | Where-Object { $_ -match '^Path=' }) -replace '^Path=', ''
+        (Get-Command cl.exe -ErrorAction Stop).Source
+        (Get-Command ninja.exe -ErrorAction Stop).Source

@@ -23,6 +23,16 @@ AMD や Intel の GPU・APU（NVIDIA も可）で使う場合は [Vulkan SDK](ht
 
 テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。`-DWHISPERCAPTION_TEST_SPEECH_MODEL`、`_VAD`、`_WAV`、`_EXPECT` を指定すると、Parakeet で日本語の WAV を認識する `transcribe_speech` も追加されます。
 
+### リリース
+
+`v1.0.0` のようなタグ `v*` をプッシュすると、GitHub Actions の Release ワークフロー（`.github/workflows/release.yml`）が CPU 版・CUDA 版・Vulkan 版をビルドします。どの版も speech.cpp を含むので、Parakeet も使えます。できた `WhisperCaption-WASAPI-<タグ>-<cpu|cuda|vulkan>.zip` は、`SHA256SUMS.txt` と一緒に GitHub のリリースとして公開されます。`v1.0.0-beta1` のように `-` を含むタグはプレリリースになります。Actions の画面から手動で実行した場合は、zip をワークフローの成果物として残すだけで、リリースは作りません。
+
+zip の中身は `scripts\package.ps1` がまとめます。中身は EXE と DLL、`speech\`、VC++ ランタイム、`setup.ps1`、README、ライセンスです。手元のビルドからも、開発者コマンドプロンプトで同じ zip を作れます。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Build .\build -Variant cpu -Version dev -SpeechLicense <speech.cpp の LICENSE>
+```
+
 ## モデルと翻訳サーバーのセットアップ
 
 アプリを終了し、EXE と同じフォルダーの PowerShell で実行します（`setup.ps1` は Windows 10 バージョン 1803 以降に標準搭載の `curl.exe` を使用します）。音声認識だけの場合は最初の例、翻訳も使う場合は次の例を選びます。
