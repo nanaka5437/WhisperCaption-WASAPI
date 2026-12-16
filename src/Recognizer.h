@@ -22,8 +22,16 @@ struct Transcript {
 
 class TranslationServer; // Translator.cpp
 
+// How a caption is sent to llama-server.
+enum class TranslationFormat {
+	Generic,        // An instruction to translate, for a chat model
+	TranslateGemma, // The caption, with TranslateGemma's source_lang_code and target_lang_code
+	Plamo,          // The caption, with PLaMo 3 Translate's source_lang and target_lang
+};
+
 struct TranslationSettings {
-	bool Enabled = false, Both = false, TranslateGemma = false;
+	bool Enabled = false, Both = false;
+	TranslationFormat Format = TranslationFormat::Generic;
 	int MinimumMs = 1800;
 	int Port = 8080;
 	std::wstring Model = L"local", Target = L"ja";

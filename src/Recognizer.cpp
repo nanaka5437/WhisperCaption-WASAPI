@@ -663,7 +663,8 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 
 		std::wstring language;
 		// Translation may be enabled while whisper_full is running.
-		if (commit && settings.Translation.TranslateGemma) {
+		// The translation models for translation alone are told the source language.
+		if (commit && settings.Translation.Format != TranslationFormat::Generic) {
 			// Use the language of this window, including when Language=auto.
 			if (const auto code = whisper_lang_str(whisper_full_lang_id(ctx)))
 				language = Widen(code);

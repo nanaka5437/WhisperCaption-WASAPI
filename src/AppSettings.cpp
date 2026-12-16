@@ -4,6 +4,9 @@
 #include <string_view>
 
 namespace {
+// The names of TranslationFormat in the ini, in its order.
+constexpr const wchar_t* FormatNames[] = {L"generic", L"translategemma", L"plamo"};
+
 std::wstring ReadText(const std::filesystem::path& path, const wchar_t* section,
     const wchar_t* key, const std::wstring& fallback = {})
 {
@@ -30,7 +33,12 @@ TranslationSettings ReadTranslation(const std::filesystem::path& path)
     };
     settings.Enabled = number(L"Enabled") != 0;
     settings.Both = number(L"ShowOriginal") != 0;
-    settings.TranslateGemma = number(L"TranslateGemma") != 0;
+    // TranslateGemma=1 of earlier versions, unless TranslationFormat is there.
+    settings.Format = number(L"TranslateGemma") ? TranslationFormat::TranslateGemma : TranslationFormat::Generic;
+    const auto format = trim(text(L"TranslationFormat"));
+    for (size_t i = 0; i < std::size(FormatNames); ++i)
+        if (!_wcsicmp(format.c_str(), FormatNames[i]))
+            settings.Format = static_cast<TranslationFormat>(i);
 
     const auto portText = trim(text(L"Port"));
     if (!portText.empty() && portText.size() <= 5
@@ -125,7 +133,8 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& setti
     const auto& translation = settings.Translation;
     append(L"Enabled", translation.Enabled ? L"1" : L"0");
     append(L"ShowOriginal", translation.Both ? L"1" : L"0");
-    append(L"TranslateGemma", translation.TranslateGemma ? L"1" : L"0");
+    // Replaces TranslateGemma, which the rewritten section no longer has.
+    append(L"TranslationFormat", FormatNames[static_cast<size_t>(translation.Format)]);
     append(L"Port", std::to_wstring(translation.Port));
     append(L"TargetLanguage", translation.Target);
     append(L"Model", translation.Model);

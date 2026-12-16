@@ -35,7 +35,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destina
 ```
 
 - `-Model` は `large-v3-turbo-q5_0`（既定）、`large-v3-turbo-q8_0`、`large-v3-turbo`、`medium`、`small` から選択します。EXE の隣に配置し、選択モデルを更新します。
-- `-Translation` は llama.cpp b13171 を `llama.cpp\` に、TranslateGemma 4B Q4_K_M を `models\` に配置し、自動起動と翻訳を有効にします。既存のポートと翻訳先は維持します。新規設定はポート 18082、翻訳先 ja です。省略時は翻訳設定を変更しません。
+- `-Translation` は llama.cpp b13171 を `llama.cpp\` に、翻訳モデルを `models\` に配置し、自動起動と翻訳を有効にします。翻訳モデルは `-TranslationModel` で選びます。既定は TranslateGemma 4B Q4_K_M（約 2.5 GB）で、`plamo` は [PLaMo 3 Translate 0.8B](#plamo-3-translate-を使う) Q4_K_M（約 0.57 GB）です。既存のポートと翻訳先は維持します。新規設定はポート 18082、翻訳先 ja です。省略時は翻訳設定を変更しません。
 - `-Backend` は翻訳サーバー用です。`auto`（既定）は NVIDIA ドライバーに応じて `cuda-13.5`（R580 以降）または `cuda-12.4`（527.41 以降）を選び、未対応ドライバーや非 NVIDIA 環境では `vulkan` を選びます。`cpu` も指定できます。Whisper 用 CUDA ランタイムは別途必要です。
 - `-ExeName 字幕.TV.exe` のように改名した EXE を指定できます。モデルとサーバーの相対パスを EXE と同名の INI に保存します。
 - `-Build .\build\Release` は EXE と DLL を配置先へコピーし、別フォルダーへ再配置する場合はビルド元に存在しない古い `ggml-*.dll` を削除します。Ninja の場合は実際に EXE があるフォルダーを指定します。リポジトリの `scripts\setup.ps1` の既定の配置先は `out` です。
@@ -54,11 +54,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destina
 
 ## 字幕の翻訳
 
-1. `設定…` の「翻訳」で翻訳先（日本語なら `ja`）、ポート、サーバーで使うモデル名を指定します。TranslateGemma の GGUF を使う場合は `TranslateGemma を使う` を選びます。
-2. 既に `llama-server` を起動している場合は、実行ファイル欄を空にします。アプリから起動する場合は `llama-server.exe` と GGUF モデルを選びます。既定の引数には TranslateGemma に必要な `--jinja` が含まれます。TVTest 版などと別々のサーバーを起動する場合は、それぞれ異なるポートを指定します。
+1. `設定…` の「翻訳」で翻訳先（日本語なら `ja`）、ポート、サーバーで使うモデル名を指定します。`形式` は、一般的なチャットモデルなら `汎用（指示文）`、TranslateGemma の GGUF なら `TranslateGemma`、PLaMo 3 Translate の GGUF なら `PLaMo 3 Translate` を選びます。
+2. 既に `llama-server` を起動している場合は、実行ファイル欄を空にします。アプリから起動する場合は `llama-server.exe` と GGUF モデルを選びます。既定の引数には TranslateGemma と PLaMo 3 Translate に必要な `--jinja` が含まれます。TVTest 版などと別々のサーバーを起動する場合は、それぞれ異なるポートを指定します。
 3. 英語音声を日本語にする場合は認識言語を `英語` に設定し、`字幕を翻訳` をオンにします。`原文も表示する` は翻訳設定から選べます。翻訳のオン・オフは認識中も切り替えられます。翻訳先や接続先を変更するときは先に認識を停止します。
 
 確定した字幕テキストを `127.0.0.1` の OpenAI 互換 API に送り、翻訳が得られない場合やサーバーの起動中は原文を表示します。自動起動のログは `%TEMP%\WhisperCaption-WASAPI-llama-server.log` に出力します。
+
+### PLaMo 3 Translate を使う
+
+Preferred Networks の [PLaMo 3 Translate 0.8B](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) は、TranslateGemma 4B の 5 分の 1 ほどの大きさの翻訳専用モデルです。派生元の WhisperCaption での計測では、CPU だけで 1 字幕を約 0.25 秒で翻訳しました（TranslateGemma 4B は約 2 秒）。日本語・英語を含む 53 言語に対応します。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destination .\out -Translation -TranslationModel plamo
+```
+
+`形式` で `PLaMo 3 Translate` を選ぶか、INI の `[Translation]` に `TranslationFormat="plamo"` を書きます。原文はそのまま送り、言語は `chat_template_kwargs` の `source_lang` と `target_lang` で渡します。認識言語が `自動検出` の場合は検出した言語を渡し、分からない場合は PLaMo が判定します。以前の `TranslateGemma="1"` は `TranslationFormat="translategemma"` として読み込み、設定を保存すると置き換わります。
+
+PLaMo 3 Translate は [PLaMo Community License](https://plamo.preferredai.jp/info/plamo-community-license-en) の下で提供されています。個人利用などの非商用利用は登録なしで無料ですが、商用利用には条件があります。
 
 ## 字幕ログ
 

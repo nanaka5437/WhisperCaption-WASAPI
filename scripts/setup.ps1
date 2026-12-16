@@ -17,8 +17,12 @@ param(
     # Whisper のモデル。GPU なら large-v3-turbo-q5_0、CPU だけなら small か medium
     [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo-q8_0', 'large-v3-turbo', 'medium', 'small')]
     [string]$Model = 'large-v3-turbo-q5_0',
-    # llama-server と TranslateGemma も用意し、翻訳を有効にする
+    # llama-server と翻訳モデルも用意し、翻訳を有効にする
     [switch]$Translation,
+    # 翻訳モデル。translategemma は TranslateGemma 4B、plamo は PLaMo 3 Translate 0.8B
+    # (小さく CPU だけでも速い。PLaMo Community License: 商用利用には条件あり)
+    [ValidateSet('translategemma', 'plamo')]
+    [string]$TranslationModel = 'translategemma',
     # llama-server の種類。auto は NVIDIA のドライバーから CUDA 13.5 / 12.4 を選び、それ以外は Vulkan
     [ValidateSet('auto', 'cuda-13.5', 'cuda-12.4', 'vulkan', 'cpu')]
     [string]$Backend = 'auto'
@@ -50,11 +54,21 @@ $LlamaPackages = @{
     'cpu'       = @(
         @{ Name = "llama-$LlamaBuild-bin-win-cpu-x64.zip"; Hash = '5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef' })
 }
-$Gemma = @{
-    Name = 'translategemma-4b-it-Q4_K_M.gguf'
-    Url  = 'https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf'
-    Hash = '7f7357c14abd9da4eb200b38b05da502cd6e10d7e1d403fbc9f78c19f3209b72'
+$TranslationModels = @{
+    'translategemma' = @{
+        Label = 'TranslateGemma'
+        Name  = 'translategemma-4b-it-Q4_K_M.gguf'
+        Url   = 'https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf'
+        Hash  = '7f7357c14abd9da4eb200b38b05da502cd6e10d7e1d403fbc9f78c19f3209b72'
+    }
+    'plamo' = @{
+        Label = 'PLaMo 3 Translate'
+        Name  = 'plamo-3-translate-0.8b-Q4_K_M.gguf'
+        Url   = 'https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/437115d67f543bcf630eac1cdc0735f8cdee4b2e/plamo-3-translate-0.8b-Q4_K_M.gguf'
+        Hash  = '70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6'
+    }
 }
+$Translator = $TranslationModels[$TranslationModel]
 
 function Test-Hash([string]$Path, [string]$Hash) {
     (Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash
@@ -188,7 +202,8 @@ Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFi
 if ($Translation) {
     $models = Join-Path $folder 'models'
     [IO.Directory]::CreateDirectory($models) | Out-Null
-    Get-Verified $Gemma.Url (Join-Path $models $Gemma.Name) $Gemma.Hash
+    Write-Host $Translator.Label
+    Get-Verified $Translator.Url (Join-Path $models $Translator.Name) $Translator.Hash
     $kind = Select-Backend
     Write-Host "llama-server ($LlamaBuild, $kind)"
     $stamp = Join-Path $server 'WhisperCaption-setup.txt'
@@ -293,9 +308,12 @@ try {
     Set-ProfileValue Recognition Model $modelFile
     if ($Translation) {
         Set-ProfileValue Translation Enabled '1'
-        Set-ProfileValue Translation TranslateGemma '1'
+        Set-ProfileValue Translation TranslationFormat $TranslationModel
+        # TranslateGemma=1 of earlier versions is replaced by TranslationFormat.
+        [WasapiSetup.Profile]::WritePrivateProfileString('Translation', 'TranslateGemma',
+            [System.Management.Automation.Language.NullString]::Value, $tempIni) | Out-Null
         Set-ProfileValue Translation Server 'llama.cpp\llama-server.exe'
-        Set-ProfileValue Translation ServerModel ('models\' + $Gemma.Name)
+        Set-ProfileValue Translation ServerModel ('models\' + $Translator.Name)
         Set-ProfileValue Translation Port '18082' -DefaultOnly
         Set-ProfileValue Translation TargetLanguage 'ja' -DefaultOnly
         Set-ProfileValue Translation Model 'local' -DefaultOnly

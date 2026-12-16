@@ -77,9 +77,21 @@ Enabled="0"
 
     $after = Get-Content -LiteralPath $ini -Raw
     foreach ($expected in 'C:\日本語\再生.exe','Theme="dark"','; preserve me','Port="18765"','Enabled="1"',
-        'Server="llama.cpp\llama-server.exe"','ServerModel="models\translategemma-4b-it-Q4_K_M.gguf"') {
+        'Server="llama.cpp\llama-server.exe"','ServerModel="models\translategemma-4b-it-Q4_K_M.gguf"',
+        'TranslationFormat="translategemma"') {
         if (!$after.Contains($expected)) { throw "Missing: $expected" }
     }
+
+    # PLaMo 3 Translate replaces the model and the format, and the old TranslateGemma key goes.
+    $plamoIni = $after.Replace('[Translation]', "[Translation]`r`nTranslateGemma=`"1`"")
+    Set-Content -LiteralPath $ini -Value $plamoIni -Encoding Unicode -NoNewline
+    & $run @params -Translation -TranslationModel plamo
+    $plamo = Get-Content -LiteralPath $ini -Raw
+    foreach ($expected in 'TranslationFormat="plamo"','ServerModel="models\plamo-3-translate-0.8b-Q4_K_M.gguf"','Port="18765"') {
+        if (!$plamo.Contains($expected)) { throw "PLaMo INI missing: $expected" }
+    }
+    if ($plamo.Contains('TranslateGemma=')) { throw 'TranslateGemma was not removed' }
+    if (!(Test-Path -LiteralPath (Join-Path $folder 'models\plamo-3-translate-0.8b-Q4_K_M.gguf'))) { throw 'PLaMo model not placed' }
     $backups = @(Get-ChildItem -LiteralPath $folder -Directory | Where-Object { $_.Name -like 'llama-server-backup-*' })
     if ($backups.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $backups[0].FullName 'custom.txt'))) { throw 'Backup count or content mismatch' }
     if (@(Get-ChildItem -LiteralPath $folder -Directory | Where-Object { $_.Name -like 'llama-server-new-*' }).Count -ne 0) { throw 'Stale stage directory left behind' }

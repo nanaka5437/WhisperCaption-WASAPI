@@ -18,7 +18,9 @@ struct LanguageOption {
 constexpr LanguageOption Languages[] = {
     {L"日本語", "ja"}, {L"英語", "en"}, {L"自動検出", "auto"}
 };
-constexpr wchar_t WhisperFilter[] = L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0";
+// TranslationFormat in the dialog, in its order.
+constexpr const wchar_t* FormatLabels[] = {L"汎用（指示文）", L"TranslateGemma", L"PLaMo 3 Translate"};
+constexpr wchar_t WhisperFilter[] =L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0";
 
 bool IsLocalFile(const std::wstring& value)
 {
@@ -130,7 +132,9 @@ void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
     translation.ServerModel = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_GGUF)));
     translation.ServerArgs = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_ARGS)));
     translation.Both = IsDlgButtonChecked(window, IDC_TRANSLATION_BOTH) == BST_CHECKED;
-    translation.TranslateGemma = IsDlgButtonChecked(window, IDC_TRANSLATION_GEMMA) == BST_CHECKED;
+    const auto format = SendDlgItemMessageW(window, IDC_TRANSLATION_FORMAT, CB_GETCURSEL, 0, 0);
+    if (format >= 0 && format < static_cast<LRESULT>(std::size(FormatLabels)))
+        translation.Format = static_cast<TranslationFormat>(format);
     const auto port = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_PORT)));
     translation.Port = port.empty() || port.size() > 5 || port.find_first_not_of(L"0123456789") != port.npos
         ? 0 : std::stoi(port);
@@ -158,7 +162,9 @@ void FillDialog(HWND window, SettingsDraft& draft)
     SetDlgItemTextW(window, IDC_TRANSLATION_GGUF, translation.ServerModel.c_str());
     SetDlgItemTextW(window, IDC_TRANSLATION_ARGS, translation.ServerArgs.c_str());
     CheckDlgButton(window, IDC_TRANSLATION_BOTH, translation.Both ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(window, IDC_TRANSLATION_GEMMA, translation.TranslateGemma ? BST_CHECKED : BST_UNCHECKED);
+    for (const auto label : FormatLabels)
+        SendDlgItemMessageW(window, IDC_TRANSLATION_FORMAT, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendDlgItemMessageW(window, IDC_TRANSLATION_FORMAT, CB_SETCURSEL, static_cast<WPARAM>(translation.Format), 0);
     SendDlgItemMessageW(window, IDC_TRANSLATION_TARGET, EM_SETLIMITTEXT, 32, 0);
     SendDlgItemMessageW(window, IDC_TRANSLATION_PORT, EM_SETLIMITTEXT, 5, 0);
     SendDlgItemMessageW(window, IDC_TRANSLATION_MODEL, EM_SETLIMITTEXT, 128, 0);
