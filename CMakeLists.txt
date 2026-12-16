@@ -21,7 +21,7 @@ set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 
 add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
-    src/Recognizer.cpp src/Translator.cpp)
+    src/Recognizer.cpp src/TranslationDialog.cpp src/Translator.cpp)
 set_property(SOURCE src/AppPicker.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WhisperCaption.ico")
 target_compile_features(WhisperCaption-WASAPI PRIVATE cxx_std_20)

@@ -62,7 +62,7 @@ std::wstring LogPath()
 {
 	wchar_t temp[MAX_PATH + 1];
 	const DWORD length = GetTempPathW(MAX_PATH + 1, temp);
-	return std::wstring(temp, length > MAX_PATH ? 0 : length) + L"WhisperCaption-llama-server.log";
+	return std::wstring(temp, length > MAX_PATH ? 0 : length) + L"WhisperCaption-WASAPI-llama-server.log";
 }
 
 std::wstring Request(const TranslationSettings &settings, const std::wstring &source,
@@ -205,7 +205,8 @@ bool Recognizer::StartServer(const TranslationSettings &settings, TranslationSer
 	};
 	status(ServerStarting);
 	auto stopping = [&] { return m_Stop || m_TranslatorStop; };
-	bool started = http && server.Start(settings, LogPath());
+	bool started = http && !Healthy(settings.Port, stopping) && !stopping()
+		&& server.Start(settings, LogPath());
 	// Loading a large model from a hard disk can take minutes.
 	const auto deadline = GetTickCount64() + 300000;
 	while (started && !Healthy(settings.Port, stopping)) {
