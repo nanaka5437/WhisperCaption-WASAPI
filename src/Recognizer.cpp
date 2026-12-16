@@ -243,12 +243,15 @@ void Recognizer::Start(const RecognizerSettings &settings)
 
 void Recognizer::SetTranslation(const TranslationSettings &settings)
 {
-	if (settings.Enabled == m_Translating)
-		return;
 	if (!settings.Enabled) {
 		StopTranslator();
 		return;
 	}
+	if (m_Translating)
+		return;
+	// A failed translator stops accepting work before its thread is joined.
+	if (m_Translator.joinable())
+		StopTranslator();
 	{
 		std::lock_guard lock(m_Mutex);
 		if (m_Stop)

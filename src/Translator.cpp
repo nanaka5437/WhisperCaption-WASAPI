@@ -405,6 +405,8 @@ void Recognizer::Translate(TranslationSettings settings)
 		lock.unlock();
 	} catch (...) {
 		std::lock_guard lock(m_Mutex);
+		// No consumer will remain. Publish future cues directly as well.
+		m_Translating = false;
 		m_TranslationStatus = ServerFailed;
 		while (!m_Pending.empty()) {
 			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
