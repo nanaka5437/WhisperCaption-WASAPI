@@ -19,6 +19,10 @@ public:
 
 	void MarkDiscontinuity()
 	{
+		// Read() feeds one continuous recognition window. Account for queued
+		// frames on the old side of the gap without splicing them into it.
+		m_Dropped += static_cast<long long>(m_Count);
+		m_Head = m_Count = 0;
 		m_Discontinuous = true;
 	}
 
