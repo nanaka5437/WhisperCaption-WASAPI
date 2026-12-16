@@ -1,0 +1,285 @@
+#include "SettingsDialog.h"
+#include "PickerResource.h"
+
+#include <commdlg.h>
+#include <algorithm>
+#include <array>
+#include <string_view>
+
+namespace {
+constexpr int MaxPathLength = 32767;
+constexpr int MaxArgsLength = 2048;
+struct LanguageOption {
+    const wchar_t* Label;
+    const char* Code;
+};
+constexpr LanguageOption Languages[] = {
+    {L"日本語", "ja"}, {L"英語", "en"}, {L"自動検出", "auto"}
+};
+constexpr wchar_t WhisperFilter[] = L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0";
+
+bool IsLocalFile(const std::wstring& value)
+{
+    const std::filesystem::path path(value);
+    std::error_code error;
+    return path.is_absolute() && std::filesystem::is_regular_file(path, error);
+}
+
+bool CleanValue(const std::wstring& value)
+{
+    return value.find_first_of(L"\r\n") == value.npos;
+}
+
+std::wstring Trim(const std::wstring& value)
+{
+    const auto start = value.find_first_not_of(L" \t");
+    return start == value.npos ? std::wstring{} :
+        value.substr(start, value.find_last_not_of(L" \t") - start + 1);
+}
+
+struct SettingsDraft {
+    HINSTANCE Instance;
+    const std::filesystem::path& Path;
+    AppSettings Settings;
+    AudioApp Target;
+    bool ProcessLoopback;
+    std::vector<OutputDevice> Outputs;
+};
+
+void ShowSource(HWND window, const SettingsDraft& draft)
+{
+    const bool desktop = draft.Settings.Application.empty();
+    SetDlgItemTextW(window, IDC_SETTINGS_SOURCE, AudioSourceLabel(draft.Settings, draft.Target).c_str());
+    EnableWindow(GetDlgItem(window, IDC_SETTINGS_OUTPUT), desktop);
+    EnableWindow(GetDlgItem(window, IDC_SETTINGS_CHOOSE_APP), draft.ProcessLoopback);
+    EnableWindow(GetDlgItem(window, IDC_SETTINGS_DESKTOP), !desktop);
+}
+
+void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
+{
+    settings.Model = Trim(ReadWindowText(GetDlgItem(window, IDC_SETTINGS_MODEL)));
+    settings.Language = SelectedLanguage(GetDlgItem(window, IDC_SETTINGS_LANGUAGE));
+    settings.Gpu = IsDlgButtonChecked(window, IDC_SETTINGS_GPU) == BST_CHECKED;
+    settings.Output = SelectedOutput(GetDlgItem(window, IDC_SETTINGS_OUTPUT), draft.Outputs);
+    auto& translation = settings.Translation;
+    translation.Enabled = IsDlgButtonChecked(window, IDC_TRANSLATION_ENABLED) == BST_CHECKED;
+    translation.Target = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_TARGET)));
+    translation.Model = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_MODEL)));
+    translation.Server = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_EXE)));
+    translation.ServerModel = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_GGUF)));
+    translation.ServerArgs = Trim(ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_ARGS)));
+    translation.Both = IsDlgButtonChecked(window, IDC_TRANSLATION_BOTH) == BST_CHECKED;
+    translation.TranslateGemma = IsDlgButtonChecked(window, IDC_TRANSLATION_GEMMA) == BST_CHECKED;
+    const auto port = ReadWindowText(GetDlgItem(window, IDC_TRANSLATION_PORT));
+    translation.Port = port.empty() || port.size() > 5 || port.find_first_not_of(L"0123456789") != port.npos
+        ? 0 : std::stoi(port);
+}
+
+void FillDialog(HWND window, SettingsDraft& draft)
+{
+    const auto& settings = draft.Settings;
+    const auto& translation = settings.Translation;
+    SetDlgItemTextW(window, IDC_SETTINGS_MODEL, settings.Model.c_str());
+    HWND language = GetDlgItem(window, IDC_SETTINGS_LANGUAGE);
+    FillLanguageSelection(language);
+    SelectLanguage(language, settings.Language);
+    RefreshOutputSelection(GetDlgItem(window, IDC_SETTINGS_OUTPUT), draft.Outputs, settings.Output);
+    ShowSource(window, draft);
+    CheckDlgButton(window, IDC_SETTINGS_GPU, settings.Gpu ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(window, IDC_TRANSLATION_ENABLED, translation.Enabled ? BST_CHECKED : BST_UNCHECKED);
+    SetDlgItemTextW(window, IDC_TRANSLATION_TARGET, translation.Target.c_str());
+    SetDlgItemInt(window, IDC_TRANSLATION_PORT, translation.Port, FALSE);
+    SetDlgItemTextW(window, IDC_TRANSLATION_MODEL, translation.Model.c_str());
+    SetDlgItemTextW(window, IDC_TRANSLATION_EXE, translation.Server.c_str());
+    SetDlgItemTextW(window, IDC_TRANSLATION_GGUF, translation.ServerModel.c_str());
+    SetDlgItemTextW(window, IDC_TRANSLATION_ARGS, translation.ServerArgs.c_str());
+    CheckDlgButton(window, IDC_TRANSLATION_BOTH, translation.Both ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(window, IDC_TRANSLATION_GEMMA, translation.TranslateGemma ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(window, IDC_TRANSLATION_TARGET, EM_SETLIMITTEXT, 32, 0);
+    SendDlgItemMessageW(window, IDC_TRANSLATION_PORT, EM_SETLIMITTEXT, 5, 0);
+    SendDlgItemMessageW(window, IDC_TRANSLATION_MODEL, EM_SETLIMITTEXT, 128, 0);
+    for (const auto id : {IDC_SETTINGS_MODEL, IDC_TRANSLATION_EXE, IDC_TRANSLATION_GGUF})
+        SendDlgItemMessageW(window, id, EM_SETLIMITTEXT, MaxPathLength, 0);
+    SendDlgItemMessageW(window, IDC_TRANSLATION_ARGS, EM_SETLIMITTEXT, MaxArgsLength, 0);
+}
+
+void Browse(HWND window, int id, const wchar_t* filter)
+{
+    const auto path = ChooseExistingFile(window, ReadWindowText(GetDlgItem(window, id)), filter);
+    if (!path.empty())
+        SetDlgItemTextW(window, id, path.c_str());
+}
+
+INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
+{
+    auto* draft = reinterpret_cast<SettingsDraft*>(GetWindowLongPtrW(window, DWLP_USER));
+    try {
+        if (msg == WM_INITDIALOG) {
+            draft = reinterpret_cast<SettingsDraft*>(lp);
+            SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(draft));
+            FillDialog(window, *draft);
+            return TRUE;
+        }
+        if (msg != WM_COMMAND || !draft)
+            return FALSE;
+        switch (LOWORD(wp)) {
+        case IDOK: {
+            auto next = draft->Settings;
+            ReadDialog(window, *draft, next);
+            const auto* error = TranslationSettingsError(next.Translation, next.Translation.Enabled);
+            if (!error && !SaveAppSettings(draft->Path, next))
+                error = L"WhisperCaption-WASAPI.ini を保存できませんでした。";
+            if (error) {
+                SetDlgItemTextW(window, IDC_TRANSLATION_ERROR, error);
+            } else {
+                draft->Settings = std::move(next);
+                EndDialog(window, IDOK);
+            }
+            return TRUE;
+        }
+        case IDCANCEL:
+            EndDialog(window, IDCANCEL);
+            return TRUE;
+        case IDC_SETTINGS_MODEL_BROWSE:
+            Browse(window, IDC_SETTINGS_MODEL, WhisperFilter);
+            return TRUE;
+        case IDC_SETTINGS_CHOOSE_APP:
+            if (draft->ProcessLoopback && PickAudioApp(window, draft->Instance, draft->Target)) {
+                draft->Settings.Application = draft->Target.Path;
+                draft->Settings.ApplicationTitle = draft->Target.Title;
+                ShowSource(window, *draft);
+            }
+            return TRUE;
+        case IDC_SETTINGS_DESKTOP:
+            draft->Settings.Application.clear();
+            draft->Settings.ApplicationTitle.clear();
+            draft->Target = {};
+            ShowSource(window, *draft);
+            return TRUE;
+        case IDC_TRANSLATION_EXE_BROWSE:
+            Browse(window, IDC_TRANSLATION_EXE, L"実行ファイル (*.exe)\0*.exe\0");
+            return TRUE;
+        case IDC_TRANSLATION_GGUF_BROWSE:
+            Browse(window, IDC_TRANSLATION_GGUF, L"GGUF モデル (*.gguf)\0*.gguf\0");
+            return TRUE;
+        }
+    } catch (...) {
+        EndDialog(window, -1);
+        return TRUE;
+    }
+    return FALSE;
+}
+}
+
+std::wstring ReadWindowText(HWND window)
+{
+    std::wstring text(static_cast<size_t>(GetWindowTextLengthW(window)) + 1, L'\0');
+    text.resize(GetWindowTextW(window, text.data(), static_cast<int>(text.size())));
+    return text;
+}
+
+std::wstring ChooseExistingFile(HWND owner, const std::wstring& initial, const wchar_t* filter)
+{
+    std::wstring filename(MaxPathLength + 1, L'\0');
+    if (initial.size() < filename.size())
+        std::copy(initial.begin(), initial.end(), filename.begin());
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = owner;
+    dialog.lpstrFilter = filter;
+    dialog.lpstrFile = filename.data();
+    dialog.nMaxFile = static_cast<DWORD>(filename.size());
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    return GetOpenFileNameW(&dialog) ? std::wstring(filename.c_str()) : std::wstring{};
+}
+
+void FillLanguageSelection(HWND combo)
+{
+    for (const auto& language : Languages)
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(language.Label));
+}
+
+void SelectLanguage(HWND combo, const std::string& language)
+{
+    const auto match = std::find_if(std::begin(Languages), std::end(Languages),
+        [&](const auto& item) { return item.Code == language; });
+    SendMessageW(combo, CB_SETCURSEL, match == std::end(Languages) ? 0 : match - std::begin(Languages), 0);
+}
+
+std::string SelectedLanguage(HWND combo)
+{
+    const auto index = static_cast<size_t>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    return index < std::size(Languages) ? Languages[index].Code : Languages[0].Code;
+}
+
+void RefreshOutputSelection(HWND combo, std::vector<OutputDevice>& outputs, const std::wstring& selected)
+{
+    ListOutputs(outputs);
+    if (!selected.empty()
+            && std::none_of(outputs.begin(), outputs.end(), [&](const auto& device) { return device.Id == selected; }))
+        outputs.push_back({selected, L"保存済みの出力デバイス（未接続）"});
+    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Windows の既定の出力"));
+    size_t choice = 0;
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(outputs[i].Name.c_str()));
+        if (outputs[i].Id == selected)
+            choice = i + 1;
+    }
+    SendMessageW(combo, CB_SETCURSEL, choice, 0);
+}
+
+std::wstring SelectedOutput(HWND combo, const std::vector<OutputDevice>& outputs)
+{
+    const auto index = static_cast<size_t>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+    return index > 0 && index <= outputs.size() ? outputs[index - 1].Id : std::wstring{};
+}
+
+std::wstring AudioSourceLabel(const AppSettings& settings, const AudioApp& target)
+{
+    if (settings.Application.empty())
+        return L"対象: デスクトップ全体";
+    if (target.Process.Id)
+        return L"対象: " + target.Name + L" (" + std::to_wstring(target.Process.Id) + L")";
+    return L"保存済みの対象: " + std::filesystem::path(settings.Application).filename().wstring();
+}
+
+const wchar_t* TranslationSettingsError(const TranslationSettings& settings, bool requireFiles)
+{
+    constexpr std::wstring_view languageChars = L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+    if (settings.Port < 1 || settings.Port > 65535)
+        return L"ポート番号は 1～65535 を指定してください。";
+    if (settings.Target.empty() || settings.Target.size() > 32
+            || settings.Target.find_first_not_of(languageChars) != settings.Target.npos)
+        return L"翻訳先に ja などの言語コードを指定してください。";
+    if (settings.Model.empty() || settings.Model.size() > 128 || !CleanValue(settings.Model)
+            || settings.Model.find(L'"') != settings.Model.npos)
+        return L"サーバーで使うモデル名を指定してください。";
+    if (!settings.Server.empty() && requireFiles) {
+        if (!CleanValue(settings.Server) || settings.Server.find(L'"') != settings.Server.npos
+                || !IsLocalFile(settings.Server))
+            return L"自動起動する llama-server.exe の絶対パスを指定してください。";
+        if (!CleanValue(settings.ServerModel) || settings.ServerModel.find(L'"') != settings.ServerModel.npos
+                || !IsLocalFile(settings.ServerModel))
+            return L"自動起動用の GGUF モデルの絶対パスを指定してください。";
+    }
+    if (!CleanValue(settings.ServerArgs) || settings.ServerArgs.size() > MaxArgsLength
+            || !CleanValue(settings.Server) || !CleanValue(settings.ServerModel))
+        return L"起動引数またはサーバーのパスを確認してください。";
+    return nullptr;
+}
+
+bool EditAppSettings(HWND owner, HINSTANCE instance, const std::filesystem::path& path,
+    AppSettings& settings, AudioApp& target, bool processLoopback)
+{
+    SettingsDraft draft{instance, path, settings, target, processLoopback, {}};
+    const INT_PTR result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_SETTINGS),
+        owner, SettingsProc, reinterpret_cast<LPARAM>(&draft));
+    if (result == -1)
+        MessageBoxW(owner, L"設定を開けませんでした。", L"WhisperCaption WASAPI", MB_ICONERROR);
+    if (result != IDOK)
+        return false;
+    settings = std::move(draft.Settings);
+    target = std::move(draft.Target);
+    return true;
+}

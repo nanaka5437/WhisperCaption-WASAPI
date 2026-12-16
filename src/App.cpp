@@ -10,7 +10,7 @@
 #include "Loopback.h"
 #include "PickerResource.h"
 #include "Recognizer.h"
-#include "TranslationDialog.h"
+#include "SettingsDialog.h"
 
 namespace {
 constexpr wchar_t Name[] = L"WhisperCaption WASAPI";
@@ -21,7 +21,7 @@ constexpr ULONGLONG CaptionTimeout = 4500;
 constexpr UINT TextFormat = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
 enum Control : WORD {
     Model = 101, Browse, Output, Refresh, Language, Gpu, StartStop, Status,
-    ChooseApp, DesktopAudio, Source, TranslateCaptions, TranslationOptions
+    ChooseApp, DesktopAudio, Source, TranslateCaptions, SettingsOptions
 };
 
 std::filesystem::path ExecutableDirectory()
@@ -53,9 +53,11 @@ private:
         int x, int y, int width, int height, WORD id = 0, DWORD ex = 0);
     void RefreshOutputs();
     void PickModel();
-    void EditTranslation();
+    void EditSettings();
+    void ReadMainSettings();
+    void ApplyMainSettings();
     void ToggleTranslation();
-    void SaveTranslation();
+    void SaveSettings();
     void UpdateSourceControls();
     void Begin();
     void End(const wchar_t* status);
@@ -73,8 +75,8 @@ private:
     Loopback m_loopback;
     std::vector<OutputDevice> m_outputs;
     AudioApp m_target;
-    TranslationSettings m_translation;
-    std::wstring m_translationPath;
+    AppSettings m_settings;
+    std::filesystem::path m_settingsPath;
     Transcript m_transcript;
     std::wstring m_caption;
     bool m_running = false;
@@ -128,12 +130,16 @@ bool App::CreateControls()
 {
     Add(L"STATIC", L"Whisper モデル", 0, 16, 14, 160, 18);
     const auto directory = ExecutableDirectory();
-    m_translationPath = (directory / L"translation.ini").wstring();
-    m_translation = LoadTranslationSettings(m_translationPath);
+    m_settingsPath = directory / L"WhisperCaption-WASAPI.ini";
     const auto defaultModel = directory / L"ggml-base.bin";
     const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel)
         ? defaultModel.wstring() : std::wstring{};
-    Add(L"EDIT", modelPath.c_str(), ES_AUTOHSCROLL | WS_TABSTOP,
+    m_settings = LoadAppSettings(m_settingsPath, modelPath);
+    if (GetFileAttributesW(m_settingsPath.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+        SaveAppSettings(m_settingsPath, m_settings);
+    if (m_processLoopback && !m_settings.Application.empty())
+        m_target = FindAudioApp(m_settings.Application, m_settings.ApplicationTitle);
+    Add(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP,
         16, 34, 411, 26, Model, WS_EX_CLIENTEDGE);
     Add(L"BUTTON", L"参照…", WS_TABSTOP, 437, 34, 87, 26, Browse);
     Add(L"STATIC", L"音声出力デバイス（デスクトップ全体）", 0, 16, 72, 330, 19);
@@ -146,19 +152,14 @@ bool App::CreateControls()
     Add(L"STATIC", L"認識言語", 0, 16, 180, 75, 21);
     HWND language = Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP,
         91, 176, 143, 130, Language);
-    for (const auto* label : {L"日本語", L"英語", L"自動検出"})
-        SendMessageW(language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
-    SendMessageW(language, CB_SETCURSEL, 0, 0);
-    HWND gpu = Add(L"BUTTON", L"GPU を使う", BS_AUTOCHECKBOX | WS_TABSTOP, 252, 176, 115, 26, Gpu);
-    SendMessageW(gpu, BM_SETCHECK, BST_CHECKED, 0);
+    FillLanguageSelection(language);
+    Add(L"BUTTON", L"GPU を使う", BS_AUTOCHECKBOX | WS_TABSTOP, 252, 176, 115, 26, Gpu);
     Add(L"BUTTON", L"開始", BS_DEFPUSHBUTTON | WS_TABSTOP, 437, 176, 87, 28, StartStop);
     Add(L"BUTTON", L"字幕を翻訳", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 218, 130, 26, TranslateCaptions);
-    CheckDlgButton(m_window, TranslateCaptions, m_translation.Enabled ? BST_CHECKED : BST_UNCHECKED);
-    Add(L"BUTTON", L"翻訳設定…", WS_TABSTOP, 154, 218, 110, 26, TranslationOptions);
+    Add(L"BUTTON", L"設定…", WS_TABSTOP, 154, 218, 110, 26, SettingsOptions);
     Add(L"STATIC", L"Whisper モデルを選んで開始してください。", SS_LEFT,
         16, 262, 508, 38, Status);
-    RefreshOutputs();
-    UpdateSourceControls();
+    ApplyMainSettings();
 
     m_captionFont = CreateFontW(-Scale(32), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
@@ -173,10 +174,8 @@ bool App::CreateControls()
 
 void App::UpdateSourceControls()
 {
-    const bool desktop = m_target.Process.Id == 0;
-    const auto text = desktop
-        ? std::wstring(m_processLoopback ? L"対象: デスクトップ全体" : L"対象: デスクトップ全体（ソフト選択は Windows 11 以降）")
-        : L"対象: " + m_target.Name + L" (" + std::to_wstring(m_target.Process.Id) + L")";
+    const bool desktop = m_settings.Application.empty();
+    const auto text = AudioSourceLabel(m_settings, m_target);
     SetDlgItemTextW(m_window, Source, text.c_str());
     EnableWindow(GetDlgItem(m_window, ChooseApp), !m_running && m_processLoopback);
     EnableWindow(GetDlgItem(m_window, DesktopAudio), !m_running && !desktop);
@@ -186,99 +185,120 @@ void App::UpdateSourceControls()
 
 void App::RefreshOutputs()
 {
-    HWND combo = GetDlgItem(m_window, Output);
-    const auto previous = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    const auto selected = previous > 0 && static_cast<size_t>(previous) <= m_outputs.size()
-        ? m_outputs[previous - 1].Id : std::wstring{};
-    ListOutputs(m_outputs);
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Windows の既定の出力"));
-    size_t choice = 0;
-    for (size_t i = 0; i < m_outputs.size(); ++i) {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(m_outputs[i].Name.c_str()));
-        if (m_outputs[i].Id == selected)
-            choice = i + 1;
-    }
-    SendMessageW(combo, CB_SETCURSEL, choice, 0);
+    RefreshOutputSelection(GetDlgItem(m_window, Output), m_outputs, m_settings.Output);
 }
 
 void App::PickModel()
 {
     const auto file = ChooseExistingFile(m_window, ReadWindowText(GetDlgItem(m_window, Model)),
         L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0");
-    if (!file.empty())
+    if (!file.empty()) {
         SetDlgItemTextW(m_window, Model, file.c_str());
+        ReadMainSettings();
+    }
 }
 
-void App::EditTranslation()
+void App::EditSettings()
 {
-    if (!m_running && EditTranslationSettings(m_window, m_instance, m_translation))
-        SaveTranslation();
+    if (!m_running && EditAppSettings(m_window, m_instance, m_settingsPath, m_settings,
+            m_target, m_processLoopback))
+        ApplyMainSettings();
 }
 
-void App::SaveTranslation()
+void App::ReadMainSettings()
 {
-    if (!SaveTranslationSettings(m_translationPath, m_translation))
-        MessageBoxW(m_window, L"翻訳設定を保存できませんでした。現在の起動中は設定を使えます。",
-            Name, MB_ICONWARNING);
+    auto next = m_settings;
+    next.Model = ReadWindowText(GetDlgItem(m_window, Model));
+    next.Language = SelectedLanguage(GetDlgItem(m_window, Language));
+    next.Gpu = IsDlgButtonChecked(m_window, Gpu) == BST_CHECKED;
+    next.Output = SelectedOutput(GetDlgItem(m_window, Output), m_outputs);
+    if (next != m_settings) {
+        m_settings = std::move(next);
+        SaveSettings();
+    }
+}
+
+void App::ApplyMainSettings()
+{
+    SetDlgItemTextW(m_window, Model, m_settings.Model.c_str());
+    SelectLanguage(GetDlgItem(m_window, Language), m_settings.Language);
+    CheckDlgButton(m_window, Gpu, m_settings.Gpu ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(m_window, TranslateCaptions, m_settings.Translation.Enabled ? BST_CHECKED : BST_UNCHECKED);
+    RefreshOutputs();
+    UpdateSourceControls();
+}
+
+void App::SaveSettings()
+{
+    if (!SaveAppSettings(m_settingsPath, m_settings))
+        SetDlgItemTextW(m_window, Status, L"WhisperCaption-WASAPI.ini を保存できませんでした。");
 }
 
 void App::ToggleTranslation()
 {
     const bool enabled = IsDlgButtonChecked(m_window, TranslateCaptions) == BST_CHECKED;
     if (enabled) {
-        if (const auto* error = TranslationSettingsError(m_translation)) {
+        if (const auto* error = TranslationSettingsError(m_settings.Translation)) {
             CheckDlgButton(m_window, TranslateCaptions, BST_UNCHECKED);
             MessageBoxW(m_window, error, L"字幕の翻訳設定", MB_ICONWARNING);
             return;
         }
     }
-    if (enabled == m_translation.Enabled)
+    if (enabled == m_settings.Translation.Enabled)
         return;
-    m_translation.Enabled = enabled;
+    m_settings.Translation.Enabled = enabled;
     if (m_running) {
-        m_recognizer.SetTranslation(m_translation);
+        m_recognizer.SetTranslation(m_settings.Translation);
         m_expires = 0;
         SetCaption({});
     }
-    SaveTranslation();
+    SaveSettings();
 }
 
 void App::Begin()
 {
+    ReadMainSettings();
     RecognizerSettings settings;
-    settings.Model = ReadWindowText(GetDlgItem(m_window, Model));
+    settings.Model = m_settings.Model;
     std::error_code error;
     if (!std::filesystem::is_regular_file(settings.Model, error)) {
         SetDlgItemTextW(m_window, Status, L"読み込む Whisper モデル (.bin) を選んでください。");
         return;
     }
-    if (m_translation.Enabled) {
-        if (const auto* translationError = TranslationSettingsError(m_translation)) {
+    if (m_settings.Translation.Enabled) {
+        if (const auto* translationError = TranslationSettingsError(m_settings.Translation)) {
             SetDlgItemTextW(m_window, Status, translationError);
             return;
         }
     }
-    settings.Translation = m_translation;
+    settings.Translation = m_settings.Translation;
     settings.Directory = ExecutableDirectory().wstring();
-    const auto language = SendDlgItemMessageW(m_window, Language, CB_GETCURSEL, 0, 0);
-    settings.Language = language == 1 ? "en" : language == 2 ? "auto" : "ja";
-    settings.Gpu = IsDlgButtonChecked(m_window, Gpu) == BST_CHECKED;
-    const auto output = SendDlgItemMessageW(m_window, Output, CB_GETCURSEL, 0, 0);
-    const auto id = output > 0 && static_cast<size_t>(output) <= m_outputs.size()
-        ? m_outputs[output - 1].Id : std::wstring{};
+    settings.Language = m_settings.Language;
+    settings.Gpu = m_settings.Gpu;
+    if (!m_settings.Application.empty()) {
+        if (!m_processLoopback) {
+            SetDlgItemTextW(m_window, Status, L"この Windows ではソフト単位の音声を取得できません。");
+            return;
+        }
+        if (!IsAudioAppRunning(m_target))
+            m_target = FindAudioApp(m_settings.Application, m_settings.ApplicationTitle);
+        if (!m_target.Process.Id) {
+            SetDlgItemTextW(m_window, Status, L"保存済みのソフトを起動するか、一覧から対象を選び直してください。");
+            return;
+        }
+    }
     m_transcript = {};
     m_revision = 0;
     m_expires = 0;
     m_recognizer.Start(settings);
-    if (FAILED(m_loopback.Start(id, m_recognizer, m_target.Process))) {
+    if (FAILED(m_loopback.Start(m_settings.Output, m_recognizer, m_target.Process))) {
         End(L"音声キャプチャを起動できませんでした。");
         return;
     }
     m_running = true;
     SetDlgItemTextW(m_window, Status, m_target.Process.Id ? L"選択したソフトに接続中…" : L"音声デバイスに接続中…");
     SetDlgItemTextW(m_window, StartStop, L"停止");
-    for (const auto idToLock : {Model, Browse, Language, Gpu, TranslationOptions})
+    for (const auto idToLock : {Model, Browse, Language, Gpu, SettingsOptions})
         EnableWindow(GetDlgItem(m_window, idToLock), FALSE);
     UpdateSourceControls();
 }
@@ -291,7 +311,7 @@ void App::End(const wchar_t* status)
     SetCaption({});
     SetDlgItemTextW(m_window, StartStop, L"開始");
     SetDlgItemTextW(m_window, Status, status);
-    for (const auto id : {Model, Browse, Language, Gpu, TranslationOptions})
+    for (const auto id : {Model, Browse, Language, Gpu, SettingsOptions})
         EnableWindow(GetDlgItem(m_window, id), TRUE);
     UpdateSourceControls();
 }
@@ -318,7 +338,8 @@ void App::Tick()
     const auto captureStatus = m_loopback.Status();
     if (FAILED(captureStatus)) {
         if (m_target.Process.Id && captureStatus == HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED)) {
-            End(L"対象のソフトが終了しました。一覧から対象を選び直してください。");
+            m_target = {};
+            End(L"対象のソフトが終了しました。再起動してから開始してください。");
             return;
         }
         wchar_t message[110]{};
@@ -327,6 +348,7 @@ void App::Tick()
             : L"音声キャプチャを停止しました (0x%08lX)。出力を更新して再開してください。";
         swprintf_s(message, format,
             static_cast<unsigned long>(captureStatus));
+        m_target = {};
         End(message);
         return;
     }
@@ -340,7 +362,7 @@ void App::Tick()
         if (captureStatus == S_OK)
             SetDlgItemTextW(m_window, Status, m_transcript.Status.c_str());
         if (m_revision != m_transcript.Revision
-                || (!m_translation.Enabled && previousPartial != m_transcript.Partial)) {
+                || (!m_settings.Translation.Enabled && previousPartial != m_transcript.Partial)) {
             m_revision = m_transcript.Revision;
             m_expires = now + CaptionTimeout;
         }
@@ -350,7 +372,7 @@ void App::Tick()
     if (now >= m_expires) {
         SetCaption({});
     } else {
-        SetCaption(m_translation.Enabled || m_transcript.Partial.empty()
+        SetCaption(m_settings.Translation.Enabled || m_transcript.Partial.empty()
             ? m_transcript.Last : m_transcript.Partial);
     }
 }
@@ -378,7 +400,7 @@ void App::PlaceOverlay()
         return;
     const auto& area = monitor.rcWork;
     const int width = std::min<int>(Scale(980), (area.right - area.left) * 9 / 10);
-    const int height = Scale(m_translation.Enabled && m_translation.Both ? 216 : 152);
+    const int height = Scale(m_settings.Translation.Enabled && m_settings.Translation.Both ? 216 : 152);
     SetWindowPos(m_overlay, HWND_TOPMOST, area.left + (area.right - area.left - width) / 2,
         area.bottom - height - Scale(36), width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
@@ -436,22 +458,35 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         case WM_CREATE:
             return app->CreateControls() ? 0 : -1;
         case WM_COMMAND:
+            if ((HIWORD(wp) == EN_KILLFOCUS && LOWORD(wp) == Model)
+                    || (HIWORD(wp) == CBN_SELCHANGE && (LOWORD(wp) == Language || LOWORD(wp) == Output))) {
+                app->ReadMainSettings();
+                return 0;
+            }
             if (HIWORD(wp) != BN_CLICKED)
                 break;
             switch (LOWORD(wp)) {
             case Browse: app->PickModel(); return 0;
             case Refresh: app->RefreshOutputs(); return 0;
             case TranslateCaptions: app->ToggleTranslation(); return 0;
-            case TranslationOptions: app->EditTranslation(); return 0;
+            case SettingsOptions: app->EditSettings(); return 0;
+            case Gpu: app->ReadMainSettings(); return 0;
             case ChooseApp:
                 if (!app->m_running && app->m_processLoopback
-                        && PickAudioApp(window, app->m_instance, app->m_target))
+                        && PickAudioApp(window, app->m_instance, app->m_target)) {
+                    app->m_settings.Application = app->m_target.Path;
+                    app->m_settings.ApplicationTitle = app->m_target.Title;
                     app->UpdateSourceControls();
+                    app->SaveSettings();
+                }
                 return 0;
             case DesktopAudio:
                 if (!app->m_running) {
                     app->m_target = {};
+                    app->m_settings.Application.clear();
+                    app->m_settings.ApplicationTitle.clear();
                     app->UpdateSourceControls();
+                    app->SaveSettings();
                 }
                 return 0;
             case StartStop:
@@ -471,6 +506,9 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             if (!app->m_caption.empty())
                 app->PlaceOverlay();
             return 0;
+        case WM_CLOSE:
+            app->ReadMainSettings();
+            break;
         case WM_DESTROY:
             KillTimer(window, CaptionTimer);
             app->Shutdown();

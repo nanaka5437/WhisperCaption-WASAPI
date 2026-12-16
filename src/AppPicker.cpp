@@ -36,7 +36,11 @@ void AddApp(std::vector<AudioApp>& apps, DWORD pid, std::wstring title = {})
     const std::wstring_view fullPath(path.data(), length);
     const auto separator = fullPath.find_last_of(L"\\/");
     const auto name = separator == fullPath.npos ? fullPath : fullPath.substr(separator + 1);
-    apps.push_back({{pid, created}, std::wstring(name), std::move(title)});
+    for (auto& character : title) {
+        if (character == L'\r' || character == L'\n')
+            character = L' ';
+    }
+    apps.push_back({{pid, created}, std::wstring(name), std::move(title), std::wstring(fullPath)});
 }
 
 BOOL CALLBACK FindCoreWindow(HWND window, LPARAM parameter)
@@ -202,6 +206,46 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
     }
     return FALSE;
 }
+}
+
+AudioApp FindAudioApp(const std::wstring& path, const std::wstring& title)
+{
+    std::vector<AudioApp> apps;
+    EnumWindows(CollectWindow, reinterpret_cast<LPARAM>(&apps));
+    CollectAudioSessions(apps);
+    const AudioApp* byPath = nullptr;
+    const AudioApp* byTitle = nullptr;
+    size_t paths = 0, titles = 0;
+    for (const auto& app : apps) {
+        if (CompareStringOrdinal(app.Path.c_str(), -1, path.c_str(), -1, TRUE) != CSTR_EQUAL)
+            continue;
+        byPath = &app;
+        ++paths;
+        if (!title.empty() && app.Title == title) {
+            byTitle = &app;
+            ++titles;
+        }
+    }
+    if (titles == 1)
+        return *byTitle;
+    if (paths == 1)
+        return *byPath;
+    return {};
+}
+
+bool IsAudioAppRunning(const AudioApp& app)
+{
+    if (!app.Process.Id)
+        return false;
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, app.Process.Id);
+    if (!process)
+        return false;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT
+        && GetProcessTimes(process, &created, &exited, &kernel, &user)
+        && CompareFileTime(&created, &app.Process.Created) == 0;
+    CloseHandle(process);
+    return running;
 }
 
 bool PickAudioApp(HWND owner, HINSTANCE instance, AudioApp& target)
