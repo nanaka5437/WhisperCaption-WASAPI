@@ -1,0 +1,249 @@
+﻿<#
+.SYNOPSIS
+WhisperCaption-WASAPI の音声認識モデルと、任意で翻訳サーバー・翻訳モデルを取得します。
+.DESCRIPTION
+対象のアプリを終了して実行してください。配布版ではスクリプトと同じフォルダー、
+リポジトリの scripts からは out が既定です。-Build には EXE と DLL のあるフォルダーを指定します。
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destination .\out\cuda -Translation
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Model small -Backend cpu -Translation
+#>
+[CmdletBinding()]
+param(
+    [string]$Destination,
+    [string]$ExeName = 'WhisperCaption-WASAPI.exe',
+    [string]$Build,
+    # Whisper のモデル。GPU なら large-v3-turbo-q5_0、CPU だけなら small か medium
+    [ValidateSet('large-v3-turbo-q5_0', 'large-v3-turbo-q8_0', 'large-v3-turbo', 'medium', 'small')]
+    [string]$Model = 'large-v3-turbo-q5_0',
+    # llama-server と TranslateGemma も用意し、翻訳を有効にする
+    [switch]$Translation,
+    # llama-server の種類。auto は NVIDIA のドライバーから CUDA 13.5 / 12.4 を選び、それ以外は Vulkan
+    [ValidateSet('auto', 'cuda-13.5', 'cuda-12.4', 'vulkan', 'cpu')]
+    [string]$Backend = 'auto'
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+# Pinned downloads. Update the build and the hashes together.
+$LlamaBuild = 'b13171'
+$LlamaRelease = "https://github.com/ggml-org/llama.cpp/releases/download/$LlamaBuild"
+$WhisperModels = @{
+    'large-v3-turbo-q5_0' = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'
+    'large-v3-turbo-q8_0' = '317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1'
+    'large-v3-turbo'      = '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69'
+    'medium'              = '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208'
+    'small'               = '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b'
+}
+$LlamaPackages = @{
+    'cuda-13.5' = @(
+        @{ Name = "llama-$LlamaBuild-bin-win-cuda-13.5-x64.zip"; Hash = 'a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a' },
+        @{ Name = 'cudart-llama-bin-win-cuda-13.5-x64.zip'; Hash = 'c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba' })
+    'cuda-12.4' = @(
+        @{ Name = "llama-$LlamaBuild-bin-win-cuda-12.4-x64.zip"; Hash = 'eeb76673d161f9711eccc069628d922ed2e21447f9204908a8b51c48bf07207b' },
+        @{ Name = 'cudart-llama-bin-win-cuda-12.4-x64.zip'; Hash = '8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6' })
+    'vulkan'    = @(
+        @{ Name = "llama-$LlamaBuild-bin-win-vulkan-x64.zip"; Hash = '71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd' })
+    'cpu'       = @(
+        @{ Name = "llama-$LlamaBuild-bin-win-cpu-x64.zip"; Hash = '5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef' })
+}
+$Gemma = @{
+    Name = 'translategemma-4b-it-Q4_K_M.gguf'
+    Url  = 'https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf'
+    Hash = '7f7357c14abd9da4eb200b38b05da502cd6e10d7e1d403fbc9f78c19f3209b72'
+}
+
+function Test-Hash([string]$Path, [string]$Hash) {
+    (Test-Path -LiteralPath $Path) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash
+}
+
+# Downloads to Path, unless a file with the hash is there. A partial download
+# (.part) is resumed, and the file is renamed only after the hash matches.
+function Get-Verified([string]$Url, [string]$Path, [string]$Hash) {
+    if (Test-Hash $Path $Hash) {
+        Write-Host "  そのまま使います: $(Split-Path $Path -Leaf)"
+        return
+    }
+    Write-Host "  ダウンロード中: $(Split-Path $Path -Leaf)"
+    $part = "$Path.part"
+    & curl.exe -fL --retry 3 -C - -s -S -o $part $Url
+    if ($LASTEXITCODE -ne 0) {
+        # A server that cannot resume answers with an error: start over once.
+        Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue
+        & curl.exe -fL --retry 3 -s -S -o $part $Url
+        if ($LASTEXITCODE -ne 0) { throw "ダウンロードに失敗しました: $Url" }
+    }
+    if (-not (Test-Hash $part $Hash)) {
+        Remove-Item -LiteralPath $part
+        throw "SHA-256 が一致しません: $Url"
+    }
+    Move-Item -LiteralPath $part -Destination $Path -Force
+}
+
+function Select-Backend {
+    if ($Backend -ne 'auto') { return $Backend.ToLowerInvariant() }
+    $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+    if ($smi) {
+        $driver = (& $smi.Source --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)
+        if ($driver -match '^(\d+)') {
+            # CUDA 13 needs the R580 driver or later.
+            if ([int]$Matches[1] -ge 580) { return 'cuda-13.5' }
+            return 'cuda-12.4'
+        }
+    }
+    return 'vulkan'
+}
+
+
+if (-not $Destination) {
+    $Destination = $PSScriptRoot
+    if ((Split-Path $PSScriptRoot -Leaf) -eq 'scripts' -and
+        (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\CMakeLists.txt'))) {
+        $Destination = Join-Path $PSScriptRoot '..\out'
+    }
+}
+if ($ExeName -notmatch '^[^\\/:*?"<>|]+\.exe$') { throw 'ExeName には EXE のファイル名だけを指定してください。' }
+if ($Build) {
+    $source = (Resolve-Path -LiteralPath $Build).Path
+    $built = Join-Path $source 'WhisperCaption-WASAPI.exe'
+    foreach ($file in 'WhisperCaption-WASAPI.exe', 'whisper.dll', 'ggml.dll') {
+        if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) { throw "ビルド結果がありません: $file" }
+    }
+    [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)) | Out-Null
+}
+$folder = (Resolve-Path -LiteralPath $Destination).Path
+$app = Join-Path $folder $ExeName
+$ini = [IO.Path]::ChangeExtension($app, '.ini')
+$server = Join-Path $folder 'llama.cpp'
+$serverExe = Join-Path $server 'llama-server.exe'
+if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($app)), 'llama-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app -or ($Translation -and $_.Path -eq $serverExe) }) {
+    throw '対象のアプリと翻訳サーバーを終了してから実行してください。'
+}
+if ($Build) {
+    $scriptTarget = Join-Path $folder 'setup.ps1'
+    if ($PSCommandPath -and $PSCommandPath -ne $scriptTarget) {
+        Copy-Item -LiteralPath $PSCommandPath -Destination $scriptTarget -Force
+    }
+    if ($built -ne $app) { Copy-Item -LiteralPath $built -Destination $app -Force }
+    foreach ($dll in Get-ChildItem -LiteralPath $source -Filter '*.dll' -File) {
+        if ($dll.FullName -ne (Join-Path $folder $dll.Name)) {
+            Copy-Item -LiteralPath $dll.FullName -Destination $folder -Force
+        }
+    }
+}
+if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "対象の EXE がありません: $app" }
+
+Write-Host "Whisper のモデル ($Model)"
+$modelFile = "ggml-$($Model.ToLowerInvariant()).bin"
+Get-Verified "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelFile" (Join-Path $folder $modelFile) $WhisperModels[$Model]
+
+if ($Translation) {
+    $models = Join-Path $folder 'models'
+    [IO.Directory]::CreateDirectory($models) | Out-Null
+    Get-Verified $Gemma.Url (Join-Path $models $Gemma.Name) $Gemma.Hash
+    $kind = Select-Backend
+    Write-Host "llama-server ($LlamaBuild, $kind)"
+    $stamp = Join-Path $server 'WhisperCaption-setup.txt'
+    $version = "$LlamaBuild $kind"
+    $required = @('llama-server.exe','llama-server-impl.dll','llama.dll','llama-common.dll','mtmd.dll','ggml.dll','ggml-base.dll','ggml-cpu-x64.dll','libomp.dll')
+    if ($kind -like 'cuda-*') {
+        $major = $kind.Split('-')[1].Split('.')[0]
+        $required += @('ggml-cuda.dll',"cublas64_$major.dll","cublasLt64_$major.dll","cudart64_$major.dll")
+    } elseif ($kind -eq 'vulkan') { $required += 'ggml-vulkan.dll' }
+    function Test-ServerFiles([string]$dir) {
+        foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $file) -PathType Leaf)) { return $false }
+        }
+        return $true
+    }
+    if ((Test-Path -LiteralPath $stamp) -and ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -eq $version -and
+            (Test-ServerFiles $server)) {
+        Write-Host "  そのまま使います: $version"
+    } else {
+        $download = Join-Path $folder 'llama-server-download'
+        New-Item -ItemType Directory -Force -Path $download | Out-Null
+        foreach ($package in $LlamaPackages[$kind]) {
+            Get-Verified "$LlamaRelease/$($package.Name)" (Join-Path $download $package.Name) $package.Hash
+        }
+        # Stage on the same volume. Directory.Move fails if the destination already exists.
+        $id = [guid]::NewGuid().ToString('N')
+        $stage = Join-Path $folder "llama-server-new-$id"
+        $backup = Join-Path $folder "llama-server-backup-$id"
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        $existing = Test-Path -LiteralPath $server -PathType Container
+        $moved = $false
+        try {
+            foreach ($package in $LlamaPackages[$kind]) {
+                Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $stage -Force
+            }
+            if (-not (Test-ServerFiles $stage)) {
+                throw "展開したフォルダーに llama-server.exe または必要な DLL がありません: $stage"
+            }
+            Set-Content -LiteralPath (Join-Path $stage 'WhisperCaption-setup.txt') -Value $version -Encoding ASCII
+            if ($existing) {
+                [IO.Directory]::Move($server, $backup)
+                $moved = $true
+            }
+            [IO.Directory]::Move($stage, $server)
+        } catch {
+            # Put the previous installation back and leave nothing half-made behind.
+            if ($moved) { [IO.Directory]::Move($backup, $server) }
+            if ((Test-Path -LiteralPath $stage) -and (Resolve-Path -LiteralPath $stage).Path -eq $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue }
+            throw
+        }
+        if ($existing) { Write-Host "  旧フォルダーを保存しました: $backup" }
+        foreach ($package in $LlamaPackages[$kind]) {
+            Remove-Item -LiteralPath (Join-Path $download $package.Name) -ErrorAction Continue
+        }
+        Write-Host "  展開しました: $server"
+    }
+
+}
+
+# Update a copy so a failed write cannot leave the active profile half updated.
+if (-not ('WasapiSetup.Profile' -as [type])) {
+Add-Type -Namespace WasapiSetup -Name Profile -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern bool WritePrivateProfileString(string section, string key, string value, string file);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+public static extern uint GetPrivateProfileString(string section, string key, string fallback, System.Text.StringBuilder text, uint size, string file);
+'@
+}
+$tempIni = Join-Path $folder ([guid]::NewGuid().ToString('N') + '.ini')
+function Set-ProfileValue($section, $key, $value, [switch]$DefaultOnly) {
+    if ($DefaultOnly) {
+        $text = [Text.StringBuilder]::new(32)
+        if ([WasapiSetup.Profile]::GetPrivateProfileString($section, $key, '', $text, 32, $tempIni)) { return }
+    }
+    if (-not [WasapiSetup.Profile]::WritePrivateProfileString($section, $key, ('"' + $value + '"'), $tempIni)) {
+        throw "INI の更新に失敗しました: $section / $key"
+    }
+}
+try {
+    $legacy = Join-Path $folder 'translation.ini'
+    if (Test-Path -LiteralPath $ini) {
+        [IO.File]::Copy($ini, $tempIni)
+    } elseif (Test-Path -LiteralPath $legacy) {
+        [IO.File]::Copy($legacy, $tempIni)
+    } else {
+        [IO.File]::WriteAllText($tempIni, '', [Text.Encoding]::Unicode)
+    }
+    Set-ProfileValue Recognition Model $modelFile
+    if ($Translation) {
+        Set-ProfileValue Translation Enabled '1'
+        Set-ProfileValue Translation TranslateGemma '1'
+        Set-ProfileValue Translation Server 'llama.cpp\llama-server.exe'
+        Set-ProfileValue Translation ServerModel ('models\' + $Gemma.Name)
+        Set-ProfileValue Translation Port '18082' -DefaultOnly
+        Set-ProfileValue Translation TargetLanguage 'ja' -DefaultOnly
+        Set-ProfileValue Translation Model 'local' -DefaultOnly
+        Set-ProfileValue Translation ServerArgs '-c 2048 -np 1 -ngl 99 --jinja' -DefaultOnly
+    }
+    if (Test-Path -LiteralPath $ini) { [IO.File]::Replace($tempIni, $ini, [System.Management.Automation.Language.NullString]::Value) }
+    else { [IO.File]::Move($tempIni, $ini) }
+} finally {
+    if (Test-Path -LiteralPath $tempIni) { Remove-Item -LiteralPath $tempIni }
+}
+Write-Host "設定を更新しました: $ini"

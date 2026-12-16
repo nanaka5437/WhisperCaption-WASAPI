@@ -51,6 +51,8 @@ foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
     endif()
 endforeach()
 add_custom_command(TARGET WhisperCaption-WASAPI POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup.ps1"
+        "$<TARGET_FILE_DIR:WhisperCaption-WASAPI>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime_dlls}
         "$<TARGET_FILE_DIR:WhisperCaption-WASAPI>"
     VERBATIM)
