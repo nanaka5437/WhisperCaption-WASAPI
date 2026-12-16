@@ -110,9 +110,9 @@ void FillDialog(HWND window, SettingsDraft& draft)
     SendDlgItemMessageW(window, IDC_TRANSLATION_ARGS, EM_SETLIMITTEXT, MaxArgsLength, 0);
 }
 
-void Browse(HWND window, int id, const wchar_t* filter)
+void Browse(HWND window, int id, const wchar_t* filter, const std::filesystem::path& modelDirectory = {})
 {
-    const auto path = ChooseExistingFile(window, ReadWindowText(GetDlgItem(window, id)), filter);
+    const auto path = ChooseExistingFile(window, ReadWindowText(GetDlgItem(window, id)), filter, modelDirectory);
     if (!path.empty())
         SetDlgItemTextW(window, id, path.c_str());
 }
@@ -134,7 +134,8 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         case IDOK: {
             auto next = draft->Settings;
             ReadDialog(window, *draft, next);
-            const auto* error = TranslationSettingsError(next.Translation, next.Translation.Enabled);
+            const auto* error = TranslationSettingsError(
+                next.ResolvedTranslation(draft->Path.parent_path()), next.Translation.Enabled);
             if (!error && !SaveAppSettings(draft->Path, next))
                 error = L"設定ファイルを保存できませんでした。";
             if (error) {
@@ -149,7 +150,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             EndDialog(window, IDCANCEL);
             return TRUE;
         case IDC_SETTINGS_MODEL_BROWSE:
-            Browse(window, IDC_SETTINGS_MODEL, WhisperFilter);
+            Browse(window, IDC_SETTINGS_MODEL, WhisperFilter, draft->Path.parent_path());
             return TRUE;
         case IDC_SETTINGS_CHOOSE_APP:
             if (draft->ProcessLoopback && PickAudioApp(window, draft->Instance, draft->Target)) {
@@ -168,7 +169,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             Browse(window, IDC_TRANSLATION_EXE, L"実行ファイル (*.exe)\0*.exe\0");
             return TRUE;
         case IDC_TRANSLATION_GGUF_BROWSE:
-            Browse(window, IDC_TRANSLATION_GGUF, L"GGUF モデル (*.gguf)\0*.gguf\0");
+            Browse(window, IDC_TRANSLATION_GGUF, L"GGUF モデル (*.gguf)\0*.gguf\0", draft->Path.parent_path());
             return TRUE;
         }
     } catch (...) {
@@ -186,8 +187,10 @@ std::wstring ReadWindowText(HWND window)
     return text;
 }
 
-std::wstring ChooseExistingFile(HWND owner, const std::wstring& initial, const wchar_t* filter)
+std::wstring ChooseExistingFile(HWND owner, const std::wstring& value, const wchar_t* filter,
+    const std::filesystem::path& modelDirectory)
 {
+    const auto initial = modelDirectory.empty() ? value : ResolveModelPath(modelDirectory, value);
     std::wstring filename(MaxPathLength + 1, L'\0');
     if (initial.size() < filename.size())
         std::copy(initial.begin(), initial.end(), filename.begin());
@@ -198,7 +201,16 @@ std::wstring ChooseExistingFile(HWND owner, const std::wstring& initial, const w
     dialog.lpstrFile = filename.data();
     dialog.nMaxFile = static_cast<DWORD>(filename.size());
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    return GetOpenFileNameW(&dialog) ? std::wstring(filename.c_str()) : std::wstring{};
+    dialog.lpstrInitialDir = modelDirectory.empty() ? nullptr : modelDirectory.c_str();
+    if (!GetOpenFileNameW(&dialog))
+        return {};
+    const std::filesystem::path selected(filename.c_str());
+    if (!modelDirectory.empty()) {
+        const auto relative = selected.lexically_relative(modelDirectory);
+        if (!relative.empty() && *relative.begin() != L"..")
+            return relative.wstring();
+    }
+    return selected.wstring();
 }
 
 void FillLanguageSelection(HWND combo)
@@ -269,7 +281,7 @@ const wchar_t* TranslationSettingsError(const TranslationSettings& settings, boo
             return L"自動起動する llama-server.exe の絶対パスを指定してください。";
         if (!CleanValue(settings.ServerModel) || settings.ServerModel.find(L'"') != settings.ServerModel.npos
                 || !IsLocalFile(settings.ServerModel))
-            return L"自動起動用の GGUF モデルの絶対パスを指定してください。";
+            return L"自動起動用の GGUF モデルが見つかりません。相対パスは EXE の場所が基準です。";
     }
     if (!CleanValue(settings.ServerArgs) || settings.ServerArgs.size() > MaxArgsLength
             || !CleanValue(settings.Server) || !CleanValue(settings.ServerModel))

@@ -35,6 +35,24 @@ TranslationSettings ReadTranslation(const std::filesystem::path& path)
 }
 }
 
+std::wstring ResolveModelPath(const std::filesystem::path& directory, const std::wstring& value)
+{
+    const std::filesystem::path path(value);
+    if (value.empty() || path.is_absolute())
+        return value;
+    // Drive-relative paths like C:foo depend on the caller's working directory.
+    if (path.has_root_name() || path.has_root_directory())
+        return {};
+    return (directory / path).lexically_normal().wstring();
+}
+
+TranslationSettings AppSettings::ResolvedTranslation(const std::filesystem::path& directory) const
+{
+    auto result = Translation;
+    result.ServerModel = ResolveModelPath(directory, result.ServerModel);
+    return result;
+}
+
 AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstring& defaultModel)
 {
     AppSettings settings;

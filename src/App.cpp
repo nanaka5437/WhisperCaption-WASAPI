@@ -163,7 +163,7 @@ bool App::CreateControls()
     m_settingsPath.replace_extension(L".ini");
     const auto defaultModel = m_settingsPath.parent_path() / L"ggml-base.bin";
     const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel)
-        ? defaultModel.wstring() : std::wstring{};
+        ? defaultModel.filename().wstring() : std::wstring{};
     m_settings = LoadAppSettings(m_settingsPath, modelPath);
     dmlib::initDarkMode();
     ConfigureTheme(m_settings.Theme);
@@ -225,7 +225,7 @@ void App::RefreshOutputs()
 void App::PickModel()
 {
     const auto file = ChooseExistingFile(m_window, ReadWindowText(GetDlgItem(m_window, Model)),
-        L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0");
+        L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0", m_settingsPath.parent_path());
     if (!file.empty()) {
         SetDlgItemTextW(m_window, Model, file.c_str());
         ReadMainSettings();
@@ -274,7 +274,7 @@ void App::ToggleTranslation()
 {
     const bool enabled = IsDlgButtonChecked(m_window, TranslateCaptions) == BST_CHECKED;
     if (enabled) {
-        if (const auto* error = TranslationSettingsError(m_settings.Translation)) {
+        if (const auto* error = TranslationSettingsError(m_settings.ResolvedTranslation(m_settingsPath.parent_path()))) {
             CheckDlgButton(m_window, TranslateCaptions, BST_UNCHECKED);
             MessageBoxW(m_window, error, L"字幕の翻訳設定", MB_ICONWARNING);
             return;
@@ -284,7 +284,7 @@ void App::ToggleTranslation()
         return;
     m_settings.Translation.Enabled = enabled;
     if (m_running) {
-        m_recognizer.SetTranslation(m_settings.Translation);
+        m_recognizer.SetTranslation(m_settings.ResolvedTranslation(m_settingsPath.parent_path()));
         m_expires = 0;
         SetCaption({});
     }
@@ -295,20 +295,21 @@ void App::Begin()
 {
     ReadMainSettings();
     RecognizerSettings settings;
-    settings.Model = m_settings.Model;
+    const auto directory = m_settingsPath.parent_path();
+    settings.Model = ResolveModelPath(directory, m_settings.Model);
+    settings.Translation = m_settings.ResolvedTranslation(directory);
     std::error_code error;
     if (!std::filesystem::is_regular_file(settings.Model, error)) {
         SetDlgItemTextW(m_window, Status, L"読み込む Whisper モデル (.bin) を選んでください。");
         return;
     }
     if (m_settings.Translation.Enabled) {
-        if (const auto* translationError = TranslationSettingsError(m_settings.Translation)) {
+        if (const auto* translationError = TranslationSettingsError(settings.Translation)) {
             SetDlgItemTextW(m_window, Status, translationError);
             return;
         }
     }
-    settings.Translation = m_settings.Translation;
-    settings.Directory = m_settingsPath.parent_path().wstring();
+    settings.Directory = directory.wstring();
     settings.Language = m_settings.Language;
     settings.Gpu = m_settings.Gpu;
     if (!m_settings.Application.empty()) {

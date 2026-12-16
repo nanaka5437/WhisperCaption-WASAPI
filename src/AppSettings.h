@@ -14,8 +14,10 @@ struct AppSettings {
     std::wstring Application;
     std::wstring ApplicationTitle;
     TranslationSettings Translation;
+    TranslationSettings ResolvedTranslation(const std::filesystem::path& directory) const;
     bool operator==(const AppSettings&) const = default;
 };
 
+std::wstring ResolveModelPath(const std::filesystem::path& directory, const std::wstring& value);
 AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstring& defaultModel);
 bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& settings);
