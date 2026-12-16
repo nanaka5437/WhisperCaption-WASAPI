@@ -130,6 +130,9 @@ private:
     Transcript m_transcript;
     std::wstring m_caption;
     bool m_running = false;
+    // The capture has been connected once in this run, and is now reopening the device.
+    bool m_captureConnected = false;
+    bool m_reconnecting = false;
     const bool m_processLoopback = SupportsProcessLoopback();
     ULONGLONG m_expires = 0;
     unsigned long long m_revision = 0;
@@ -352,6 +355,8 @@ void App::Begin()
         return;
     }
     m_running = true;
+    m_captureConnected = false;
+    m_reconnecting = false;
     ClearLog();
     SetDlgItemTextW(m_window, Status, m_target.Process.Id ? L"選択したソフトに接続中…" : L"音声デバイスに接続中…");
     SetDlgItemTextW(m_window, StartStop, L"停止");
@@ -583,6 +588,22 @@ void App::Tick()
         m_target = {};
         End(message);
         return;
+    }
+    // S_FALSE after the first connection: the capture thread lost the device
+    // (removed, default output changed) and retries until it is back.
+    if (captureStatus == S_OK) {
+        m_captureConnected = true;
+        if (m_reconnecting) {
+            m_reconnecting = false;
+            SetDlgItemTextW(m_window, Status, m_transcript.Status.empty()
+                ? L"再接続しました。" : m_transcript.Status.c_str());
+            UpdateLog();
+        }
+    } else if (m_captureConnected && !m_reconnecting) {
+        m_reconnecting = true;
+        SetDlgItemTextW(m_window, Status, m_target.Process.Id
+            ? L"選択したソフトの音声に再接続中…" : L"音声デバイスに再接続中…");
+        UpdateLog();
     }
     const auto previousPartial = m_transcript.Partial;
     const auto now = GetTickCount64();
