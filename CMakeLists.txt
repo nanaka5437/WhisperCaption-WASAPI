@@ -39,7 +39,7 @@ target_compile_definitions(darkmodelib PRIVATE UNICODE _UNICODE NOMINMAX WIN32_L
 target_compile_options(darkmodelib PRIVATE /utf-8)
 
 add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/CaptionLog.cpp src/AppSettings.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
-    src/Recognizer.cpp src/SettingsDialog.cpp src/Translator.cpp)
+    src/Recognizer.cpp src/SettingsDialog.cpp src/Translator.cpp src/WhisperEngine.cpp)
 set_property(SOURCE src/AppPicker.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WhisperCaption.ico")
 target_compile_features(WhisperCaption-WASAPI PRIVATE cxx_std_20)
@@ -101,3 +101,28 @@ foreach(test_name AudioBuffer CaptionTiming Resampler)
 endforeach()
 add_test(NAME setup COMMAND powershell -NoProfile -ExecutionPolicy Bypass
     -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/setup.ps1")
+
+# Transcription through the Recognizer and the WhisperEngine with a real model,
+# for example -DWHISPERCAPTION_TEST_MODEL=C:/models/ggml-base.en.bin.
+set(WHISPERCAPTION_TEST_MODEL "" CACHE FILEPATH
+    "ggml model for the transcription tests (an English or multilingual one). Empty: no test.")
+if(WHISPERCAPTION_TEST_MODEL)
+    add_executable(test-transcribe tests/Transcribe.cpp
+        src/Recognizer.cpp src/WhisperEngine.cpp src/Translator.cpp)
+    target_compile_features(test-transcribe PRIVATE cxx_std_20)
+    target_compile_definitions(test-transcribe PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_options(test-transcribe PRIVATE /utf-8 /W4)
+    target_link_libraries(test-transcribe PRIVATE whisper ggml delayimp windowsapp)
+    target_link_options(test-transcribe PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
+    set_target_properties(test-transcribe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    add_dependencies(test-transcribe WhisperCaption-WASAPI-runtime)
+    set(_jfk "${WHISPER_CPP_DIR}/samples/jfk.wav")
+    add_test(NAME transcribe COMMAND test-transcribe "${_app_output_dir}"
+        "${WHISPERCAPTION_TEST_MODEL}" "${_jfk}" whole country)
+    # The first 6.5 s end inside "ask not what your country can do for you",
+    # with no pause to commit it: only the commit before the gap keeps it.
+    add_test(NAME transcribe_gap COMMAND test-transcribe "${_app_output_dir}"
+        "${WHISPERCAPTION_TEST_MODEL}" "${_jfk}" gap 6.5 country)
+    set_tests_properties(transcribe transcribe_gap PROPERTIES TIMEOUT 300)
+endif()

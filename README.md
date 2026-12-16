@@ -19,7 +19,7 @@ CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を�
 
 AMD や Intel の GPU・APU（NVIDIA も可）で使う場合は [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) を導入し、`-DGGML_VULKAN=ON` を追加します。`ggml-vulkan.dll` は実行時に読み込まれ、グラフィックドライバーに含まれる Vulkan ドライバーを使います。Vulkan ドライバーのない PC や `GPU を使う` をオフにした場合は CPU で認識します。CUDA 版と同様に、Vulkan 版も別フォルダーにビルドして配置してください。
 
-テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。
+テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。
 
 ## モデルと翻訳サーバーのセットアップ
 
