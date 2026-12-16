@@ -7,6 +7,7 @@ enum class AppTheme { System, Light, Dark };
 
 struct AppSettings {
     AppTheme Theme = AppTheme::System;
+    bool LogTopmost = false; // Keep the caption log above other windows
     std::wstring Model;
     std::string Language = "ja";
     bool Gpu = true;

@@ -37,3 +37,4 @@
 #define IDC_LOG_PAUSE 506
 #define IDC_LOG_SAVE 507
 #define IDC_LOG_CLEAR 508
+#define IDC_LOG_TOPMOST 509

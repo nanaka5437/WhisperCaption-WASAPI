@@ -69,6 +69,7 @@ AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstrin
     const auto theme = ReadText(path, L"Appearance", L"Theme");
     settings.Theme = theme == L"dark" ? AppTheme::Dark :
         theme == L"light" ? AppTheme::Light : AppTheme::System;
+    settings.LogTopmost = GetPrivateProfileIntW(L"Appearance", L"LogTopmost", 0, path.c_str()) != 0;
     settings.Model = ReadText(path, L"Recognition", L"Model", defaultModel);
     const auto language = ReadText(path, L"Recognition", L"Language", L"ja");
     settings.Language = language == L"en" ? "en" : language == L"auto" ? "auto" : "ja";
@@ -112,6 +113,7 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& setti
     contents += L"\r\n[Appearance]\r\n";
     append(L"Theme", settings.Theme == AppTheme::Dark ? L"dark" :
         settings.Theme == AppTheme::Light ? L"light" : L"system");
+    append(L"LogTopmost", settings.LogTopmost ? L"1" : L"0");
 
     // Replace every section together, after writing the complete UTF-16 file.
     wchar_t temporary[MAX_PATH]{};

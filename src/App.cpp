@@ -69,6 +69,10 @@ void RefreshTheme(HWND main, AppTheme theme, HWND log)
     }
 }
 
+// Caption log system menu item that brings back a hidden main window.
+// System menu commands must be below 0xF000 with the low four bits clear.
+constexpr UINT ShowMainCommand = 0x0010;
+
 int Scale(int size)
 {
     return MulDiv(size, GetDpiForSystem(), 96);
@@ -99,6 +103,8 @@ private:
     void Shutdown();
     void Tick();
     void ShowLog();
+    void CloseLog();
+    void ApplyLogTopmost();
     void UpdateLog();
     void ClearLog();
     bool PollTranscript();
@@ -392,7 +398,9 @@ void App::Shutdown()
 void App::ShowLog()
 {
     if (!m_log) {
-        m_log = CreateDialogParamW(m_instance, MAKEINTRESOURCEW(IDD_CAPTION_LOG), m_window,
+        // No owner: the log stays open, with its own taskbar button, while the
+        // main window is minimized or closed to the background.
+        m_log = CreateDialogParamW(m_instance, MAKEINTRESOURCEW(IDD_CAPTION_LOG), nullptr,
             LogProc, reinterpret_cast<LPARAM>(this));
         if (!m_log) {
             MessageBoxW(m_window, L"字幕ログを開けませんでした。", Name, MB_ICONERROR);
@@ -408,11 +416,32 @@ void App::ShowLog()
             loadIcon(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)));
         SendMessageW(m_log, WM_SETICON, ICON_BIG,
             loadIcon(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON)));
+        if (const HMENU menu = GetSystemMenu(m_log, FALSE)) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, ShowMainCommand, L"メイン ウィンドウを表示");
+        }
         AppendHistory(GetDlgItem(m_log, IDC_LOG_HISTORY), m_history);
+        ApplyLogTopmost();
         UpdateLog();
     }
     ShowWindow(m_log, IsIconic(m_log) ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow(m_log);
+}
+
+void App::CloseLog()
+{
+    if (m_log)
+        DestroyWindow(m_log);
+    // The main window was closed while the log stayed open: quit now.
+    if (m_window && !IsWindowVisible(m_window))
+        DestroyWindow(m_window);
+}
+
+void App::ApplyLogTopmost()
+{
+    if (m_log)
+        SetWindowPos(m_log, m_settings.LogTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+            0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 void App::UpdateLog()
@@ -423,6 +452,7 @@ void App::UpdateLog()
     SetDlgItemTextW(m_log, IDC_LOG_PARTIAL, m_running ? m_transcript.Partial.c_str() : L"");
     CheckDlgButton(m_log, IDC_LOG_OVERLAY, m_showOverlay ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(m_log, IDC_LOG_TRANSLATE, m_settings.Translation.Enabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(m_log, IDC_LOG_TOPMOST, m_settings.LogTopmost ? BST_CHECKED : BST_UNCHECKED);
     SetDlgItemTextW(m_log, IDC_LOG_PAUSE, m_paused ? L"再開" : L"一時停止");
     EnableWindow(GetDlgItem(m_log, IDC_LOG_PAUSE), m_running);
     EnableWindow(GetDlgItem(m_log, IDC_LOG_SAVE), !m_history.empty());
@@ -467,7 +497,8 @@ INT_PTR CALLBACK App::LogProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         return FALSE;
     switch (msg) {
     case WM_GETMINMAXINFO: {
-        RECT bounds{0, 0, 316, 150};
+        // Wide enough that the three check boxes do not meet the buttons.
+        RECT bounds{0, 0, 370, 150};
         MapDialogRect(window, &bounds);
         reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {bounds.right, bounds.bottom};
         return TRUE;
@@ -477,7 +508,13 @@ INT_PTR CALLBACK App::LogProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             LayoutLog(window);
         return TRUE;
     case WM_CLOSE:
-        DestroyWindow(window);
+        app->CloseLog();
+        return TRUE;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) != ShowMainCommand)
+            return FALSE;
+        ShowWindow(app->m_window, IsIconic(app->m_window) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(app->m_window);
         return TRUE;
     case WM_NCDESTROY:
         app->m_log = nullptr;
@@ -487,7 +524,12 @@ INT_PTR CALLBACK App::LogProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             return FALSE;
         switch (LOWORD(wp)) {
         case IDCANCEL:
-            DestroyWindow(window);
+            app->CloseLog();
+            return TRUE;
+        case IDC_LOG_TOPMOST:
+            app->m_settings.LogTopmost = IsDlgButtonChecked(window, IDC_LOG_TOPMOST) == BST_CHECKED;
+            app->ApplyLogTopmost();
+            app->SaveSettings();
             return TRUE;
         case IDC_LOG_OVERLAY:
             app->m_showOverlay = IsDlgButtonChecked(window, IDC_LOG_OVERLAY) == BST_CHECKED;
@@ -705,8 +747,15 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_CLOSE:
             app->ReadMainSettings();
+            if (app->m_log) {
+                // Keep running for the open caption log. Closing it quits.
+                ShowWindow(window, SW_HIDE);
+                return 0;
+            }
             break;
         case WM_DESTROY:
+            if (app->m_log)
+                DestroyWindow(app->m_log);
             KillTimer(window, CaptionTimer);
             app->Shutdown();
             PostQuitMessage(0);

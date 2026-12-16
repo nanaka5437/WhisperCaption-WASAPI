@@ -114,6 +114,7 @@ void LayoutLog(HWND window)
     place(IDC_LOG_PARTIAL, x, bottom - 2 * h, width, 2 * h);
     place(IDC_LOG_OVERLAY, x, bottom, w, h);
     place(IDC_LOG_TRANSLATE, x + w, bottom, w, h);
+    place(IDC_LOG_TOPMOST, x + 2 * w, bottom, w, h);
     place(IDC_LOG_PAUSE, area.right - 3 * (x + w), bottom, w, h);
     place(IDC_LOG_SAVE, area.right - 2 * (x + w), bottom, w, h);
     place(IDC_LOG_CLEAR, area.right - x - w, bottom, w, h);
