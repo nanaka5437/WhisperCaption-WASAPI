@@ -705,15 +705,12 @@ void App::Tick()
         m_captureConnected = true;
         if (m_reconnecting) {
             m_reconnecting = false;
-            SetDlgItemTextW(m_window, Status, m_transcript.Status.empty()
-                ? L"再接続しました。" : m_transcript.Status.c_str());
-            UpdateLog();
+            SetStatus(m_transcript.Status.empty() ? L"再接続しました。" : m_transcript.Status);
         }
     } else if (m_captureConnected && !m_reconnecting) {
         m_reconnecting = true;
-        SetDlgItemTextW(m_window, Status, m_target.Process.Id
-            ? L"選択したソフトの音声に再接続中…" : L"音声デバイスに再接続中…");
-        UpdateLog();
+        // SetStatus updates the caption log's status line too.
+        SetStatus(m_target.Process.Id ? L"選択したソフトの音声に再接続中…" : L"音声デバイスに再接続中…");
     }
     const auto previousPartial = m_transcript.Partial;
     const auto now = GetTickCount64();
