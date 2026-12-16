@@ -1,5 +1,6 @@
 #include "Loopback.h"
 #include "Recognizer.h"
+#include "Resampler.h"
 
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
@@ -101,28 +102,24 @@ public:
         m_srcRate = format.nSamplesPerSec;
         m_channels = format.nChannels;
         m_blockAlign = format.nBlockAlign;
-        m_step = static_cast<double>(m_srcRate) / static_cast<double>(SampleRate);
         return true;
     }
 
     void Reset()
     {
-        m_phase = 0.0;
-        m_lastSample = 0.0f;
-        m_hasLast = false;
+        m_resampler = {};
     }
 
     void PushSilence(UINT32 frames, Recognizer& recognizer)
     {
         if (frames == 0)
             return;
-        UINT32 outFrames = frames;
-        if (m_srcRate != SampleRate && m_srcRate != 0) {
-            outFrames = static_cast<UINT32>(
-                (static_cast<uint64_t>(frames) * SampleRate + m_srcRate / 2) / m_srcRate);
-            Reset();
+        if (m_srcRate != SampleRate) {
+            m_mono.assign(frames, 0.0f);
+            Resample(recognizer);
+            return;
         }
-        UINT32 remaining = outFrames;
+        UINT32 remaining = frames;
         while (remaining) {
             const UINT32 count = (std::min)(remaining, SilenceFrames);
             recognizer.Push(Silence.data(), count, Channels);
@@ -158,36 +155,20 @@ public:
             return;
         }
 
+        Resample(recognizer);
+    }
+
+private:
+    void Resample(Recognizer& recognizer)
+    {
         m_out.clear();
-        m_out.reserve(static_cast<size_t>(frames / m_step) + 4);
-        double pos = m_phase;
-        if (!m_hasLast) {
-            m_lastSample = m_mono[0];
-            m_hasLast = true;
-        }
-        while (pos < static_cast<double>(frames)) {
-            float sample = 0.0f;
-            if (pos < 0.0) {
-                const float frac = static_cast<float>(pos + 1.0);
-                sample = m_lastSample + (m_mono[0] - m_lastSample) * frac;
-            } else {
-                const auto index = static_cast<UINT32>(pos);
-                const float frac = static_cast<float>(pos - index);
-                if (index + 1 < frames)
-                    sample = m_mono[index] + (m_mono[index + 1] - m_mono[index]) * frac;
-                else
-                    sample = m_mono[frames - 1];
-            }
+        m_resampler.Push(m_mono, m_srcRate, [&](float sample) {
             m_out.push_back(FloatToPcm16(sample));
-            pos += m_step;
-        }
-        m_lastSample = m_mono[frames - 1];
-        m_phase = pos - static_cast<double>(frames);
+        });
         if (!m_out.empty())
             recognizer.Push(m_out.data(), m_out.size(), 1);
     }
 
-private:
     enum class SampleKind { DirectPcm16, Pcm8, Pcm16, Pcm24, Pcm32, Float32 };
 
     float ReadSample(const BYTE* frame, WORD ch) const
@@ -226,10 +207,7 @@ private:
     DWORD m_srcRate = SampleRate;
     WORD m_channels = Channels;
     WORD m_blockAlign = Channels * sizeof(short);
-    double m_step = 1.0;
-    double m_phase = 0.0;
-    float m_lastSample = 0.0f;
-    bool m_hasLast = false;
+    Resampler48k m_resampler;
     std::vector<float> m_mono;
     std::vector<short> m_out;
 };
