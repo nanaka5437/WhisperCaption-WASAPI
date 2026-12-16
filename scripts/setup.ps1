@@ -186,9 +186,12 @@ if ($Build) {
         }
     }
     if ($source -ne $folder) {
+        # A ggml backend from another build (ggml-cuda.dll, ggml-vulkan.dll) may not
+        # match the new ggml-base.dll, so the destination gets the build's backends only.
         foreach ($stale in Get-ChildItem -LiteralPath $folder -Filter 'ggml-*.dll' -File) {
             if (-not $sourceNames.Contains($stale.Name)) {
                 Remove-Item -LiteralPath $stale.FullName -Force
+                Write-Host "ビルドにない $($stale.Name) を削除しました"
             }
         }
     }

@@ -12,6 +12,11 @@ if(NOT EXISTS "${WHISPER_CPP_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "Run git submodule update --init, or set WHISPER_CPP_DIR.")
 endif()
 
+# GPU backends are selected with the usual options, -DGGML_CUDA=ON for NVIDIA
+# or -DGGML_VULKAN=ON for AMD, Intel and NVIDIA GPUs and APUs. The backends are
+# DLLs that the app loads at run time: without the CUDA runtime (or a Vulkan
+# driver) the GPU backend is skipped and the CPU is used. The CPU backend is
+# built for several instruction sets, and the best one for the PC is picked.
 set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)

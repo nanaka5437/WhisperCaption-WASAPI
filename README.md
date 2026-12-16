@@ -17,6 +17,8 @@ Ninja を使う場合は、構成を `cmake -S . -B build -G Ninja -DCMAKE_BUILD
 
 CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を導入し、CMake の構成時に `-DGGML_CUDA=ON` を追加します。
 
+AMD や Intel の GPU・APU（NVIDIA も可）で使う場合は [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) を導入し、`-DGGML_VULKAN=ON` を追加します。`ggml-vulkan.dll` は実行時に読み込まれ、グラフィックドライバーに含まれる Vulkan ドライバーを使います。Vulkan ドライバーのない PC や `GPU を使う` をオフにした場合は CPU で認識します。CUDA 版と同様に、Vulkan 版も別フォルダーにビルドして配置してください。
+
 テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。
 
 ## モデルと翻訳サーバーのセットアップ

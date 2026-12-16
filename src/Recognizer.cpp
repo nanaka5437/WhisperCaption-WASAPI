@@ -128,7 +128,7 @@ void Log(ggml_log_level level, const char *text, void *)
 }
 
 // Loads whisper.dll, ggml.dll and the ggml backends from the plugin's folder.
-// The backends (ggml-cpu-*.dll, ggml-cuda.dll, ...) are loaded at run time, so
+// The backends (ggml-cpu-*.dll, ggml-cuda.dll, ggml-vulkan.dll) are loaded at run time, so
 // a GPU backend whose runtime is missing is just skipped and the CPU is used.
 // ggml-cuda.dll needs cudart/cublas, found in the folder itself or in the CUDA
 // Toolkit (CUDA_PATH, CUDA_PATH_Vxx_y). ggml loads the backends with plain
@@ -165,7 +165,7 @@ bool LoadWhisper(const std::wstring &directory)
 	}
 	constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
 	DWORD mode = 0;
-	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL
+	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL or Vulkan driver
 	HMODULE whisperModule = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags);
 	bool ok = whisperModule != nullptr;
 	std::vector<HMODULE> preloaded;
