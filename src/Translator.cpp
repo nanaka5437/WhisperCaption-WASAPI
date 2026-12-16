@@ -1,6 +1,9 @@
 #define NOMINMAX
 #include <windows.h>
 #include <roapi.h>
+#include <cstring>
+#include <exception>
+#include <string>
 #include <vector>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -14,6 +17,8 @@ using namespace winrt::Windows;
 using namespace Data::Json;
 using namespace Web::Http;
 
+constexpr size_t MaxResponseBytes = 4 * 1024 * 1024; // 4 MiB
+
 // Poll on the translation thread only. No callbacks into the plugin after unload.
 template<class Operation, class Cancel>
 auto Wait(const Operation &op, ULONGLONG deadline, Cancel cancelled)
@@ -26,6 +31,85 @@ auto Wait(const Operation &op, ULONGLONG deadline, Cancel cancelled)
 		Sleep(25);
 	}
 	return op.GetResults();
+}
+
+// Quote a single Windows command-line argument according to MSVC CRT / CommandLineToArgvW rules.
+std::wstring QuoteArg(const std::wstring &arg)
+{
+	std::wstring out;
+	out.reserve(arg.size() + 2);
+	out.push_back(L'"');
+	size_t backslashes = 0;
+	for (wchar_t c : arg) {
+		if (c == L'\\') {
+			++backslashes;
+		} else if (c == L'"') {
+			out.append(backslashes * 2 + 1, L'\\');
+			out.push_back(L'"');
+			backslashes = 0;
+		} else {
+			if (backslashes) {
+				out.append(backslashes, L'\\');
+				backslashes = 0;
+			}
+			out.push_back(c);
+		}
+	}
+	if (backslashes)
+		out.append(backslashes * 2, L'\\');
+	out.push_back(L'"');
+	return out;
+}
+
+// Reject ServerArgs with unbalanced quotes that would swallow the fixed options that follow.
+bool HasBalancedQuotes(const std::wstring &args)
+{
+	bool inQuotes = false;
+	size_t backslashes = 0;
+	for (wchar_t c : args) {
+		if (c == L'\\') {
+			++backslashes;
+			continue;
+		}
+		if (c == L'"' && (backslashes % 2 == 0))
+			inQuotes = !inQuotes;
+		backslashes = 0;
+	}
+	return !inQuotes;
+}
+
+std::wstring ReadLimitedUtf8(const IHttpContent &content, ULONGLONG deadline, const auto &cancelled)
+{
+	uint64_t declaredLength = 0;
+	if (content.TryComputeLength(declaredLength) && declaredLength > MaxResponseBytes)
+		throw winrt::hresult_error(E_FAIL, L"HTTP response too large");
+
+	auto stream = Wait(content.ReadAsInputStreamAsync(), deadline, cancelled);
+	Storage::Streams::Buffer chunk(65536);
+	std::string utf8;
+	if (declaredLength > 0 && declaredLength <= MaxResponseBytes)
+		utf8.reserve(static_cast<size_t>(declaredLength));
+	for (;;) {
+		auto read = Wait(stream.ReadAsync(chunk, 65536, Storage::Streams::InputStreamOptions::Partial),
+			deadline, cancelled);
+		const uint32_t length = read.Length();
+		if (length == 0)
+			break;
+		if (utf8.size() + length > MaxResponseBytes)
+			throw winrt::hresult_error(E_FAIL, L"HTTP response too large");
+		const size_t offset = utf8.size();
+		utf8.resize(offset + length);
+		std::memcpy(utf8.data() + offset, read.data(), length);
+	}
+	if (utf8.empty())
+		return {};
+	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+	if (wideLen <= 0)
+		throw winrt::hresult_error(E_FAIL, L"Invalid UTF-8 HTTP response");
+	std::wstring wide(static_cast<size_t>(wideLen), L'\0');
+	if (MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), wideLen) <= 0)
+		throw winrt::hresult_error(E_FAIL, L"Invalid UTF-8 HTTP response");
+	return wide;
 }
 
 HttpClient Client()
@@ -53,7 +137,7 @@ bool Healthy(int port, const auto &cancelled)
 	try {
 		auto response = Wait(Client().GetAsync(Endpoint(port, L"/health")), GetTickCount64() + 2000, cancelled);
 		return response.StatusCode() == HttpStatusCode::Ok;
-	} catch (const winrt::hresult_error &) {
+	} catch (...) {
 		return false;
 	}
 }
@@ -97,7 +181,7 @@ std::wstring Request(const TranslationSettings &settings, const std::wstring &so
 	const auto deadline = GetTickCount64() + 10000;
 	auto response = Wait(client.PostAsync(uri, content), deadline, cancelled);
 	response.EnsureSuccessStatusCode();
-	auto json = JsonObject::Parse(Wait(response.Content().ReadAsStringAsync(), deadline, cancelled));
+	auto json = JsonObject::Parse(ReadLimitedUtf8(response.Content(), deadline, cancelled));
 	auto choice = json.GetNamedArray(L"choices").GetObjectAt(0);
 	if (choice.GetNamedString(L"finish_reason", L"stop") != L"stop")
 		return {};
@@ -119,34 +203,52 @@ public:
 	TranslationServer &operator=(const TranslationServer &) = delete;
 	~TranslationServer()
 	{
-		if (m_Job)
+		Stop();
+	}
+
+	void Stop()
+	{
+		if (m_Job) {
 			CloseHandle(m_Job);
+			m_Job = nullptr;
+		}
 		if (m_Process) {
 			// Free the port before a restart with new settings binds it again.
 			WaitForSingleObject(m_Process, 5000);
 			CloseHandle(m_Process);
+			m_Process = nullptr;
 		}
 	}
+
 	bool Exited() const { return !m_Process || WaitForSingleObject(m_Process, 0) == WAIT_OBJECT_0; }
 
 	bool Start(const TranslationSettings &s, const std::wstring &log)
 	{
-		// These are quoted below. ServerArgs is passed as it is.
+		Stop();
 		for (const auto *text : {&s.Server, &s.ServerModel, &s.Model})
-			if (text->find(L'"') != text->npos)
+			if (text->find_first_of(L"\"\r\n") != text->npos)
 				return false;
-		if (s.ServerArgs.find_first_of(L"\r\n") != s.ServerArgs.npos)
+		if (s.ServerArgs.find_first_of(L"\r\n") != s.ServerArgs.npos || !HasBalancedQuotes(s.ServerArgs))
 			return false;
 		// The fixed options come last, so that they take precedence over ServerArgs.
-		std::wstring command = L"\"" + s.Server + L"\" " + s.ServerArgs + L" -m \"" + s.ServerModel
-			+ L"\" --host 127.0.0.1 --port " + std::to_wstring(s.Port) + L" --alias \"" + s.Model + L"\"";
-		std::wstring directory = s.Server.substr(0, s.Server.find_last_of(L"\\/") + 1);
+		std::wstring command = QuoteArg(s.Server);
+		if (!s.ServerArgs.empty()) {
+			command += L' ';
+			command += s.ServerArgs;
+		}
+		command += L" -m " + QuoteArg(s.ServerModel)
+			+ L" --host 127.0.0.1 --port " + std::to_wstring(s.Port)
+			+ L" --alias " + QuoteArg(s.Model);
+		const auto slash = s.Server.find_last_of(L"\\/");
+		std::wstring directory = slash == s.Server.npos ? std::wstring{} : s.Server.substr(0, slash + 1);
 
 		m_Job = CreateJobObjectW(nullptr, nullptr);
 		JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
 		limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-		if (!m_Job || !SetInformationJobObject(m_Job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)))
+		if (!m_Job || !SetInformationJobObject(m_Job, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) {
+			Stop();
 			return false;
+		}
 
 		// The server's output goes to a log file. Only that handle is inherited.
 		SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
@@ -156,18 +258,23 @@ public:
 		InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
 		std::vector<BYTE> attributes(size);
 		STARTUPINFOEXW startup{};
-		startup.StartupInfo.cb = sizeof(startup);
-		startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
-		bool redirect = output != INVALID_HANDLE_VALUE
-			&& InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size);
-		if (redirect && !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-				&output, sizeof(output), nullptr, nullptr)) {
-			DeleteProcThreadAttributeList(startup.lpAttributeList);
-			redirect = false;
+		bool redirect = output != INVALID_HANDLE_VALUE && !attributes.empty();
+		if (redirect) {
+			startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+			redirect = InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size) != FALSE;
+			if (redirect && !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+					&output, sizeof(output), nullptr, nullptr)) {
+				DeleteProcThreadAttributeList(startup.lpAttributeList);
+				redirect = false;
+			}
 		}
 		if (redirect) {
+			startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
 			startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
 			startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = output;
+		} else {
+			startup.StartupInfo.cb = sizeof(STARTUPINFOW);
+			startup.lpAttributeList = nullptr;
 		}
 		PROCESS_INFORMATION process{};
 		const bool created = CreateProcessW(s.Server.c_str(), command.data(), nullptr, nullptr, redirect,
@@ -177,12 +284,15 @@ public:
 			DeleteProcThreadAttributeList(startup.lpAttributeList);
 		if (output != INVALID_HANDLE_VALUE)
 			CloseHandle(output);
-		if (!created)
+		if (!created) {
+			Stop();
 			return false;
+		}
 		m_Process = process.hProcess;
 		if (!AssignProcessToJobObject(m_Job, m_Process)) {
 			TerminateProcess(m_Process, 1);
 			CloseHandle(process.hThread);
+			Stop();
 			return false;
 		}
 		ResumeThread(process.hThread);
@@ -215,13 +325,18 @@ bool Recognizer::StartServer(const TranslationSettings &settings, TranslationSer
 			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
 			m_Pending.pop_front();
 		}
-		if (m_Stop || m_TranslatorStop)
+		if (m_Stop || m_TranslatorStop) {
+			lock.unlock();
+			server.Stop();
 			return false;
+		}
 		if (server.Exited() || GetTickCount64() >= deadline)
 			started = false;
 		else
 			m_Queued.wait_for(lock, std::chrono::milliseconds(500), [&] { return m_Stop || m_TranslatorStop; });
 	}
+	if (!started)
+		server.Stop();
 	status(started ? L"" : ServerFailed);
 	return started;
 }
@@ -238,52 +353,66 @@ void Recognizer::Translate(TranslationSettings settings)
 	(void)keepApartment;
 	const HRESULT init = RoInitialize(RO_INIT_MULTITHREADED);
 	TranslationServer server;
-	const bool ready = settings.Server.empty() || StartServer(settings, server, SUCCEEDED(init));
-	std::unique_lock lock(m_Mutex);
-	for (;;) {
-		m_Queued.wait(lock, [&] { return m_Stop || m_TranslatorStop || !m_Pending.empty(); });
-		if (m_Stop || m_TranslatorStop)
-			break;
-		// Keep the stream current if inference cannot keep up.
-		while (m_Pending.size() > 4) {
-			auto &old = m_Pending.front();
-			Publish(std::move(old.Cue), old.Epoch);
+	try {
+		const bool ready = settings.Server.empty() || StartServer(settings, server, SUCCEEDED(init));
+		if (!ready)
+			server.Stop();
+		std::unique_lock lock(m_Mutex);
+		for (;;) {
+			m_Queued.wait(lock, [&] { return m_Stop || m_TranslatorStop || !m_Pending.empty(); });
+			if (m_Stop || m_TranslatorStop)
+				break;
+			// Keep the stream current if inference cannot keep up.
+			while (m_Pending.size() > 4) {
+				auto &old = m_Pending.front();
+				Publish(std::move(old.Cue), old.Epoch);
+				m_Pending.pop_front();
+			}
+			auto job = std::move(m_Pending.front());
+			m_Pending.pop_front();
+			const unsigned session = m_Generation;
+			auto cancelled = [&] { return m_Stop || m_TranslatorStop || session != m_Generation; };
+			if (!ready) {
+				// Also shown again after a channel change cleared the status.
+				m_TranslationStatus = ServerFailed;
+				Publish(std::move(job.Cue), job.Epoch);
+				continue;
+			}
+			m_TranslationStatus = L" / 翻訳中";
+			m_Dirty = true;
+			lock.unlock();
+			std::wstring translated;
+			try {
+				if (SUCCEEDED(init))
+					translated = Request(settings, job.Cue.Text, job.Language, cancelled);
+			} catch (...) {
+				// Connection, timeout, HTTP, oversize or malformed response: retain the source.
+			}
+			lock.lock();
+			if (session != m_Generation)
+				continue;
+			// Stopped or switched off meanwhile: publish the untranslated source so the
+			// committed caption is not lost, then the loop exits.
+			if (m_Stop || m_TranslatorStop || translated.empty()) {
+				if (!m_Stop)
+					m_TranslationStatus = L" / 翻訳失敗（原文）";
+			} else {
+				m_TranslationStatus.clear();
+				job.Cue.Text = settings.Both ? job.Cue.Text + L"\r\n" + translated : translated;
+			}
+			Publish(std::move(job.Cue), job.Epoch);
+		}
+		lock.unlock();
+	} catch (...) {
+		std::lock_guard lock(m_Mutex);
+		m_TranslationStatus = ServerFailed;
+		while (!m_Pending.empty()) {
+			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
 			m_Pending.pop_front();
 		}
-		auto job = std::move(m_Pending.front());
-		m_Pending.pop_front();
-		const unsigned session = m_Generation;
-		auto cancelled = [&] { return m_Stop || m_TranslatorStop || session != m_Generation; };
-		if (!ready) {
-			// Also shown again after a channel change cleared the status.
-			m_TranslationStatus = ServerFailed;
-			Publish(std::move(job.Cue), job.Epoch);
-			continue;
-		}
-		m_TranslationStatus = L" / 翻訳中";
 		m_Dirty = true;
-		lock.unlock();
-		std::wstring translated;
-		try {
-			if (SUCCEEDED(init))
-				translated = Request(settings, job.Cue.Text, job.Language, cancelled);
-		} catch (const winrt::hresult_error &) {
-			// Connection, timeout, HTTP or malformed response: retain the source.
-		}
-		lock.lock();
-		if (m_Stop || session != m_Generation)
-			continue;
-		// Switched off meanwhile: the request was canceled, so the source is
-		// published below. The loop then ends.
-		if (m_TranslatorStop || translated.empty()) {
-			m_TranslationStatus = L" / 翻訳失敗（原文）";
-		} else {
-			m_TranslationStatus.clear();
-			job.Cue.Text = settings.Both ? job.Cue.Text + L"\r\n" + translated : translated;
-		}
-		Publish(std::move(job.Cue), job.Epoch);
 	}
-	lock.unlock();
+	server.Stop();
 	if (SUCCEEDED(init))
 		RoUninitialize();
 }

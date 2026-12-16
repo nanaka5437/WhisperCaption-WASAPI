@@ -32,13 +32,16 @@ struct Display {
 		if (Next >= count || now < Earliest)
 			return false;
 		// Bound lag in a burst without dropping anything from the transcript.
-		if (!minimumMs)
+		if (minimumMs <= 0) {
 			Next = count;
-		else if (count - Next > 4)
+			Earliest = now;
+			return true;
+		}
+		if (count - Next > 4)
 			Next = count - 3;
 		else
 			++Next;
-		Earliest = now + minimumMs;
+		Earliest = now + static_cast<unsigned long long>(minimumMs);
 		return true;
 	}
 };

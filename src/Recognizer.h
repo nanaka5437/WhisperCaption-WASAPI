@@ -51,6 +51,7 @@ struct RecognizerSettings {
 // The audio callback never waits for it.
 class Recognizer {
 public:
+	~Recognizer();
 	void Start(const RecognizerSettings &settings);
 	void Reset();
 	void Stop();
@@ -62,6 +63,7 @@ public:
 	// Captions waiting for translation are shown untranslated.
 	void SetTranslation(const TranslationSettings &settings);
 	void Push(const short *data, size_t frames, int channels);
+	void NotifyDiscontinuity();
 	bool Poll(Transcript &result, std::vector<Transcript::Cue> &added);
 
 private:

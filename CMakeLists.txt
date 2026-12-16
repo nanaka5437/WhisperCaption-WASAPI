@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(WhisperCaptionWASAPI LANGUAGES C CXX)
 
-if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8
+        OR (DEFINED CMAKE_CXX_COMPILER_ARCHITECTURE_ID AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64"))
     message(FATAL_ERROR "Build this application with the x64 MSVC toolchain on Windows.")
 endif()
 
@@ -43,16 +44,41 @@ target_link_libraries(WhisperCaption-WASAPI PRIVATE darkmodelib whisper ggml del
     ole32 uuid comdlg32 dwmapi gdi32 mmdevapi user32)
 target_link_options(WhisperCaption-WASAPI PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
 
-set(runtime_dlls)
+get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(_is_multi_config)
+    set(_app_output_dir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+else()
+    set(_app_output_dir "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
+set(_runtime_outputs)
+set(_setup_dst "${_app_output_dir}/setup.ps1")
+add_custom_command(
+    OUTPUT "${_setup_dst}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_app_output_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup.ps1" "${_setup_dst}"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup.ps1"
+    VERBATIM)
+list(APPEND _runtime_outputs "${_setup_dst}")
+
 foreach(target whisper ggml ggml-base ${GGML_AVAILABLE_BACKENDS})
     if(TARGET ${target})
-        add_dependencies(WhisperCaption-WASAPI ${target})
-        list(APPEND runtime_dlls "$<TARGET_FILE:${target}>")
+        get_target_property(_out_name ${target} OUTPUT_NAME)
+        if(NOT _out_name)
+            set(_out_name "${target}")
+        endif()
+        set(_dll_dst "${_app_output_dir}/${_out_name}.dll")
+        add_custom_command(
+            OUTPUT "${_dll_dst}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_app_output_dir}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:${target}>" "${_dll_dst}"
+            DEPENDS ${target} "$<TARGET_FILE:${target}>"
+            VERBATIM)
+        list(APPEND _runtime_outputs "${_dll_dst}")
     endif()
 endforeach()
-add_custom_command(TARGET WhisperCaption-WASAPI POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/scripts/setup.ps1"
-        "$<TARGET_FILE_DIR:WhisperCaption-WASAPI>"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime_dlls}
-        "$<TARGET_FILE_DIR:WhisperCaption-WASAPI>"
-    VERBATIM)
+
+add_custom_target(WhisperCaption-WASAPI-runtime ALL DEPENDS ${_runtime_outputs})
+add_dependencies(WhisperCaption-WASAPI WhisperCaption-WASAPI-runtime)
