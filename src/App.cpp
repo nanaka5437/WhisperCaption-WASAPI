@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "AppPicker.h"
 #include "Loopback.h"
 #include "Recognizer.h"
 
@@ -17,7 +18,10 @@ constexpr COLORREF Transparent = RGB(255, 0, 255);
 constexpr UINT_PTR CaptionTimer = 1;
 constexpr ULONGLONG CaptionTimeout = 4500;
 constexpr UINT TextFormat = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
-enum Control : WORD { Model = 101, Browse, Output, Refresh, Language, Gpu, StartStop, Status };
+enum Control : WORD {
+    Model = 101, Browse, Output, Refresh, Language, Gpu, StartStop, Status,
+    ChooseApp, DesktopAudio, Source
+};
 
 std::wstring WindowText(HWND window)
 {
@@ -55,6 +59,7 @@ private:
         int x, int y, int width, int height, WORD id = 0, DWORD ex = 0);
     void RefreshOutputs();
     void PickModel();
+    void UpdateSourceControls();
     void Begin();
     void End(const wchar_t* status);
     void Shutdown();
@@ -70,9 +75,11 @@ private:
     Recognizer m_recognizer;
     Loopback m_loopback;
     std::vector<OutputDevice> m_outputs;
+    AudioApp m_target;
     Transcript m_transcript;
     std::wstring m_caption;
     bool m_running = false;
+    const bool m_processLoopback = SupportsProcessLoopback();
     ULONGLONG m_expires = 0;
     unsigned long long m_revision = 0;
 };
@@ -95,7 +102,7 @@ bool App::Open()
         return false;
 
     constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT size{0, 0, Scale(540), Scale(224)};
+    RECT size{0, 0, Scale(540), Scale(270)};
     AdjustWindowRectEx(&size, style, FALSE, 0);
     return CreateWindowExW(0, Name, Name, style | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
         size.right - size.left, size.bottom - size.top, nullptr, nullptr, m_instance, this) != nullptr;
@@ -122,22 +129,26 @@ bool App::CreateControls()
     Add(L"EDIT", modelPath.c_str(), ES_AUTOHSCROLL | WS_TABSTOP,
         16, 34, 411, 26, Model, WS_EX_CLIENTEDGE);
     Add(L"BUTTON", L"参照…", WS_TABSTOP, 437, 34, 87, 26, Browse);
-    Add(L"STATIC", L"音声出力デバイス", 0, 16, 72, 160, 19);
+    Add(L"STATIC", L"音声出力デバイス（デスクトップ全体）", 0, 16, 72, 330, 19);
     Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
         16, 92, 411, 220, Output);
     Add(L"BUTTON", L"更新", WS_TABSTOP, 437, 92, 87, 26, Refresh);
-    Add(L"STATIC", L"認識言語", 0, 16, 136, 75, 21);
+    Add(L"STATIC", L"", SS_ENDELLIPSIS, 16, 136, 274, 19, Source);
+    Add(L"BUTTON", L"ソフトを選択…", WS_TABSTOP, 294, 131, 133, 26, ChooseApp);
+    Add(L"BUTTON", L"全体に戻す", WS_TABSTOP, 437, 131, 87, 26, DesktopAudio);
+    Add(L"STATIC", L"認識言語", 0, 16, 180, 75, 21);
     HWND language = Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP,
-        91, 132, 143, 130, Language);
+        91, 176, 143, 130, Language);
     for (const auto* label : {L"日本語", L"英語", L"自動検出"})
         SendMessageW(language, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
     SendMessageW(language, CB_SETCURSEL, 0, 0);
-    HWND gpu = Add(L"BUTTON", L"GPU を使う", BS_AUTOCHECKBOX | WS_TABSTOP, 252, 132, 115, 26, Gpu);
+    HWND gpu = Add(L"BUTTON", L"GPU を使う", BS_AUTOCHECKBOX | WS_TABSTOP, 252, 176, 115, 26, Gpu);
     SendMessageW(gpu, BM_SETCHECK, BST_CHECKED, 0);
-    Add(L"BUTTON", L"開始", BS_DEFPUSHBUTTON | WS_TABSTOP, 437, 132, 87, 28, StartStop);
+    Add(L"BUTTON", L"開始", BS_DEFPUSHBUTTON | WS_TABSTOP, 437, 176, 87, 28, StartStop);
     Add(L"STATIC", L"Whisper モデルを選んで開始してください。", SS_LEFT,
-        16, 176, 508, 38, Status);
+        16, 221, 508, 38, Status);
     RefreshOutputs();
+    UpdateSourceControls();
 
     m_captionFont = CreateFontW(-Scale(32), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
@@ -148,6 +159,19 @@ bool App::CreateControls()
     return m_captionFont && m_overlay
         && SetLayeredWindowAttributes(m_overlay, Transparent, 255, LWA_COLORKEY)
         && SetTimer(m_window, CaptionTimer, 100, nullptr);
+}
+
+void App::UpdateSourceControls()
+{
+    const bool desktop = m_target.Process.Id == 0;
+    const auto text = desktop
+        ? std::wstring(m_processLoopback ? L"対象: デスクトップ全体" : L"対象: デスクトップ全体（ソフト選択は Windows 11 以降）")
+        : L"対象: " + m_target.Name + L" (" + std::to_wstring(m_target.Process.Id) + L")";
+    SetDlgItemTextW(m_window, Source, text.c_str());
+    EnableWindow(GetDlgItem(m_window, ChooseApp), !m_running && m_processLoopback);
+    EnableWindow(GetDlgItem(m_window, DesktopAudio), !m_running && !desktop);
+    EnableWindow(GetDlgItem(m_window, Output), !m_running && desktop);
+    EnableWindow(GetDlgItem(m_window, Refresh), !m_running && desktop);
 }
 
 void App::RefreshOutputs()
@@ -205,15 +229,16 @@ void App::Begin()
     m_revision = 0;
     m_expires = 0;
     m_recognizer.Start(settings);
-    if (FAILED(m_loopback.Start(id, m_recognizer))) {
+    if (FAILED(m_loopback.Start(id, m_recognizer, m_target.Process))) {
         End(L"音声キャプチャを起動できませんでした。");
         return;
     }
     m_running = true;
-    SetDlgItemTextW(m_window, Status, L"音声デバイスに接続中…");
+    SetDlgItemTextW(m_window, Status, m_target.Process.Id ? L"選択したソフトに接続中…" : L"音声デバイスに接続中…");
     SetDlgItemTextW(m_window, StartStop, L"停止");
-    for (const auto idToLock : {Model, Browse, Output, Refresh, Language, Gpu})
+    for (const auto idToLock : {Model, Browse, Language, Gpu})
         EnableWindow(GetDlgItem(m_window, idToLock), FALSE);
+    UpdateSourceControls();
 }
 
 void App::End(const wchar_t* status)
@@ -224,8 +249,9 @@ void App::End(const wchar_t* status)
     SetCaption({});
     SetDlgItemTextW(m_window, StartStop, L"開始");
     SetDlgItemTextW(m_window, Status, status);
-    for (const auto id : {Model, Browse, Output, Refresh, Language, Gpu})
+    for (const auto id : {Model, Browse, Language, Gpu})
         EnableWindow(GetDlgItem(m_window, id), TRUE);
+    UpdateSourceControls();
 }
 
 void App::Shutdown()
@@ -249,8 +275,15 @@ void App::Tick()
         return;
     const auto captureStatus = m_loopback.Status();
     if (FAILED(captureStatus)) {
+        if (m_target.Process.Id && captureStatus == HRESULT_FROM_WIN32(ERROR_PROCESS_ABORTED)) {
+            End(L"対象のソフトが終了しました。一覧から対象を選び直してください。");
+            return;
+        }
         wchar_t message[110]{};
-        swprintf_s(message, L"音声キャプチャを停止しました (0x%08lX)。出力を更新して再開してください。",
+        const wchar_t* format = m_target.Process.Id
+            ? L"ソフトの音声取得に失敗しました (0x%08lX)。対象を選び直してください。"
+            : L"音声キャプチャを停止しました (0x%08lX)。出力を更新して再開してください。";
+        swprintf_s(message, format,
             static_cast<unsigned long>(captureStatus));
         End(message);
         return;
@@ -364,6 +397,17 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             switch (LOWORD(wp)) {
             case Browse: app->PickModel(); return 0;
             case Refresh: app->RefreshOutputs(); return 0;
+            case ChooseApp:
+                if (!app->m_running && app->m_processLoopback
+                        && PickAudioApp(window, app->m_instance, app->m_target))
+                    app->UpdateSourceControls();
+                return 0;
+            case DesktopAudio:
+                if (!app->m_running) {
+                    app->m_target = {};
+                    app->UpdateSourceControls();
+                }
+                return 0;
             case StartStop:
                 if (app->m_running)
                     app->End(L"停止中");

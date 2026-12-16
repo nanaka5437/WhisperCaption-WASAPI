@@ -13,10 +13,17 @@ struct OutputDevice {
 
 HRESULT ListOutputs(std::vector<OutputDevice>& outputs);
 
+struct AudioProcess {
+    DWORD Id = 0;
+    FILETIME Created{};
+};
+
+bool SupportsProcessLoopback();
+
 class Loopback {
 public:
     ~Loopback();
-    HRESULT Start(std::wstring deviceId, Recognizer& recognizer);
+    HRESULT Start(std::wstring deviceId, Recognizer& recognizer, AudioProcess target = {});
     void Stop();
     HRESULT Status() const { return m_status.load(); }
 

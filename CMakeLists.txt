@@ -20,13 +20,13 @@ set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 
-add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/Loopback.cpp
+add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
     src/Recognizer.cpp src/Translator.cpp)
 target_compile_features(WhisperCaption-WASAPI PRIVATE cxx_std_20)
 target_compile_definitions(WhisperCaption-WASAPI PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(WhisperCaption-WASAPI PRIVATE /utf-8 /W4)
 target_link_libraries(WhisperCaption-WASAPI PRIVATE whisper ggml delayimp windowsapp
-    ole32 uuid comdlg32 gdi32 user32)
+    ole32 uuid comdlg32 dwmapi gdi32 mmdevapi user32)
 target_link_options(WhisperCaption-WASAPI PRIVATE /DELAYLOAD:whisper.dll /DELAYLOAD:ggml.dll)
 
 set(runtime_dlls)

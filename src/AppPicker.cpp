@@ -1,0 +1,218 @@
+#include "AppPicker.h"
+#include "PickerResource.h"
+
+#include <audiopolicy.h>
+#include <dwmapi.h>
+#include <mmdeviceapi.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <string_view>
+
+namespace {
+using Microsoft::WRL::ComPtr;
+
+void AddApp(std::vector<AudioApp>& apps, DWORD pid, std::wstring title = {})
+{
+    if (!pid || pid == GetCurrentProcessId())
+        return;
+    const auto seen = std::find_if(apps.begin(), apps.end(),
+        [pid](const AudioApp& app) { return app.Process.Id == pid; });
+    if (seen != apps.end())
+        return;
+
+    std::array<wchar_t, 32768> path;
+    DWORD length = static_cast<DWORD>(path.size());
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process)
+        return;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const bool readable = QueryFullProcessImageNameW(process, 0, path.data(), &length)
+        && GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    if (!readable)
+        return;
+
+    const std::wstring_view fullPath(path.data(), length);
+    const auto separator = fullPath.find_last_of(L"\\/");
+    const auto name = separator == fullPath.npos ? fullPath : fullPath.substr(separator + 1);
+    apps.push_back({{pid, created}, std::wstring(name), std::move(title)});
+}
+
+BOOL CALLBACK FindCoreWindow(HWND window, LPARAM parameter)
+{
+    wchar_t cls[64]{};
+    if (GetClassNameW(window, cls, ARRAYSIZE(cls))
+            && wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+        GetWindowThreadProcessId(window, reinterpret_cast<DWORD*>(parameter));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL CALLBACK CollectWindow(HWND window, LPARAM parameter)
+{
+    if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER))
+        return TRUE;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
+        return TRUE;
+    wchar_t title[512]{}, cls[64]{};
+    if (!GetWindowTextW(window, title, ARRAYSIZE(title)))
+        return TRUE;
+    DWORD pid = 0;
+    if (GetClassNameW(window, cls, ARRAYSIZE(cls)) && wcscmp(cls, L"ApplicationFrameWindow") == 0)
+        EnumChildWindows(window, FindCoreWindow, reinterpret_cast<LPARAM>(&pid));
+    if (!pid)
+        GetWindowThreadProcessId(window, &pid);
+    try {
+        AddApp(*reinterpret_cast<std::vector<AudioApp>*>(parameter), pid, title);
+    } catch (...) {
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void CollectAudioSessions(std::vector<AudioApp>& apps)
+{
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDeviceCollection> devices;
+    UINT deviceCount = 0;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER,
+                IID_PPV_ARGS(enumerator.GetAddressOf())))
+            || FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices))
+            || FAILED(devices->GetCount(&deviceCount)))
+        return;
+
+    for (UINT i = 0; i < deviceCount; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        int sessionCount = 0;
+        if (FAILED(devices->Item(i, &device))
+                || FAILED(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER,
+                    nullptr, reinterpret_cast<void**>(manager.GetAddressOf())))
+                || FAILED(manager->GetSessionEnumerator(&sessions))
+                || FAILED(sessions->GetCount(&sessionCount)))
+            continue;
+        for (int j = 0; j < sessionCount; ++j) {
+            ComPtr<IAudioSessionControl> session;
+            ComPtr<IAudioSessionControl2> control;
+            DWORD pid = 0;
+            AudioSessionState state = AudioSessionStateExpired;
+            if (SUCCEEDED(sessions->GetSession(j, &session)) && SUCCEEDED(session.As(&control))
+                    && SUCCEEDED(session->GetState(&state)) && state != AudioSessionStateExpired
+                    && control->IsSystemSoundsSession() == S_FALSE
+                    && SUCCEEDED(control->GetProcessId(&pid)))
+                AddApp(apps, pid);
+        }
+    }
+}
+
+struct Picker {
+    std::vector<AudioApp> Apps;
+    AudioApp Selected;
+
+    void Refresh(HWND dialog)
+    {
+        constexpr size_t NoSelection = static_cast<size_t>(-1);
+        const auto previous = static_cast<size_t>(SendDlgItemMessageW(
+            dialog, IDC_AUDIO_APP_LIST, LB_GETCURSEL, 0, 0));
+        const AudioProcess keep = previous < Apps.size() ? Apps[previous].Process : AudioProcess{};
+        Apps.clear();
+        EnumWindows(CollectWindow, reinterpret_cast<LPARAM>(&Apps));
+        CollectAudioSessions(Apps);
+        std::sort(Apps.begin(), Apps.end(), [](const AudioApp& left, const AudioApp& right) {
+            const auto order = CompareStringOrdinal(left.Name.c_str(), -1, right.Name.c_str(), -1, TRUE);
+            return order == CSTR_EQUAL ? left.Process.Id < right.Process.Id : order == CSTR_LESS_THAN;
+        });
+        HWND list = GetDlgItem(dialog, IDC_AUDIO_APP_LIST);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        size_t selected = NoSelection;
+        int extent = 0;
+        HDC dc = GetDC(list);
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0));
+        const auto oldFont = dc && font ? SelectObject(dc, font) : nullptr;
+        for (size_t i = 0; i < Apps.size(); ++i) {
+            const auto& app = Apps[i];
+            auto label = app.Name + L" (" + std::to_wstring(app.Process.Id) + L")";
+            if (!app.Title.empty())
+                label += L"  " + app.Title;
+            SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            SIZE size{};
+            if (dc && GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &size))
+                extent = std::max<int>(extent, size.cx);
+            if (app.Process.Id == keep.Id && CompareFileTime(&app.Process.Created, &keep.Created) == 0)
+                selected = i;
+        }
+        if (oldFont)
+            SelectObject(dc, oldFont);
+        if (dc)
+            ReleaseDC(list, dc);
+        SendMessageW(list, LB_SETHORIZONTALEXTENT, extent + 12, 0);
+        if (selected != NoSelection)
+            SendMessageW(list, LB_SETCURSEL, selected, 0);
+        SetDlgItemTextW(dialog, IDC_AUDIO_APP_COUNT, (std::to_wstring(Apps.size()) + L" 件").c_str());
+        EnableWindow(GetDlgItem(dialog, IDOK), selected != NoSelection);
+    }
+
+    void Confirm(HWND dialog)
+    {
+        const auto index = static_cast<size_t>(SendDlgItemMessageW(dialog, IDC_AUDIO_APP_LIST, LB_GETCURSEL, 0, 0));
+        if (index < Apps.size()) {
+            Selected = std::move(Apps[index]);
+            EndDialog(dialog, IDOK);
+        }
+    }
+};
+
+INT_PTR CALLBACK PickerProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
+{
+    auto* picker = reinterpret_cast<Picker*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    try {
+        if (msg == WM_INITDIALOG) {
+            picker = reinterpret_cast<Picker*>(lp);
+            SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(picker));
+            picker->Refresh(dialog);
+            return TRUE;
+        }
+        if (msg != WM_COMMAND || !picker)
+            return FALSE;
+        switch (LOWORD(wp)) {
+        case IDC_REFRESH_AUDIO_APPS:
+            picker->Refresh(dialog);
+            return TRUE;
+        case IDC_AUDIO_APP_LIST:
+            if (HIWORD(wp) == LBN_SELCHANGE)
+                EnableWindow(GetDlgItem(dialog, IDOK),
+                    SendDlgItemMessageW(dialog, IDC_AUDIO_APP_LIST, LB_GETCURSEL, 0, 0) != LB_ERR);
+            else if (HIWORD(wp) == LBN_DBLCLK)
+                picker->Confirm(dialog);
+            return TRUE;
+        case IDOK:
+            picker->Confirm(dialog);
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(dialog, IDCANCEL);
+            return TRUE;
+        }
+    } catch (...) {
+        EndDialog(dialog, -1);
+        return TRUE;
+    }
+    return FALSE;
+}
+}
+
+bool PickAudioApp(HWND owner, HINSTANCE instance, AudioApp& target)
+{
+    Picker picker;
+    const INT_PTR result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_AUDIO_APPS), owner,
+        PickerProc, reinterpret_cast<LPARAM>(&picker));
+    if (result == -1)
+        MessageBoxW(owner, L"ソフトの一覧を開けませんでした。", L"WhisperCaption WASAPI", MB_ICONERROR);
+    if (result != IDOK)
+        return false;
+    target = std::move(picker.Selected);
+    return true;
+}

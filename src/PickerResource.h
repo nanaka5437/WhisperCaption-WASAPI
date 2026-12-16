@@ -1,0 +1,6 @@
+#pragma once
+
+#define IDD_AUDIO_APPS 300
+#define IDC_AUDIO_APP_LIST 301
+#define IDC_REFRESH_AUDIO_APPS 302
+#define IDC_AUDIO_APP_COUNT 303
