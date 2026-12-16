@@ -5,6 +5,7 @@
 #include <objbase.h>
 #include <algorithm>
 #include <cwchar>
+#include <deque>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -78,6 +79,40 @@ int Scale(int size)
     return MulDiv(size, GetDpiForSystem(), 96);
 }
 
+// Temporarily disables a sibling top-level window while a modal dialog runs on another owner.
+class ModalSiblingGuard {
+public:
+    explicit ModalSiblingGuard(HWND sibling)
+        : m_sibling(sibling), m_wasEnabled(sibling && IsWindowEnabled(sibling))
+    {
+        if (m_wasEnabled)
+            EnableWindow(m_sibling, FALSE);
+    }
+    ~ModalSiblingGuard()
+    {
+        if (m_wasEnabled && IsWindow(m_sibling))
+            EnableWindow(m_sibling, TRUE);
+    }
+    ModalSiblingGuard(const ModalSiblingGuard&) = delete;
+    ModalSiblingGuard& operator=(const ModalSiblingGuard&) = delete;
+
+private:
+    HWND m_sibling;
+    bool m_wasEnabled;
+};
+
+void SetControlEnabled(HWND parent, int controlId, bool enabled, int fallbackFocusId)
+{
+    HWND control = GetDlgItem(parent, controlId);
+    if (!control)
+        return;
+    if (!enabled && GetFocus() == control) {
+        if (HWND fallback = GetDlgItem(parent, fallbackFocusId); fallback && IsWindowEnabled(fallback))
+            SetFocus(fallback);
+    }
+    EnableWindow(control, enabled);
+}
+
 class App {
 public:
     explicit App(HINSTANCE instance) : m_instance(instance) {}
@@ -95,7 +130,8 @@ private:
     void EditSettings();
     void ReadMainSettings();
     void ApplyMainSettings();
-    void ToggleTranslation();
+    void SetTranslationEnabled(bool enabled, HWND owner);
+    void SetStatus(const std::wstring& text);
     void SaveSettings();
     void UpdateSourceControls();
     void Begin();
@@ -107,12 +143,16 @@ private:
     void ApplyLogTopmost();
     void UpdateLog();
     void ClearLog();
+    void FlushLogHistory();
     bool PollTranscript();
     static INT_PTR CALLBACK LogProc(HWND, UINT, WPARAM, LPARAM);
     HWND m_log = nullptr;
     bool m_paused = false;
     bool m_showOverlay = true;
     std::vector<Transcript::Cue> m_history;
+    std::vector<Transcript::Cue> m_deferredLogCues;
+    std::deque<size_t> m_displayedLengths;
+    std::wstring m_statusText;
     void SetCaption(std::wstring caption);
     void PlaceOverlay();
     void PaintOverlay();
@@ -129,9 +169,11 @@ private:
     std::filesystem::path m_settingsPath;
     Transcript m_transcript;
     std::wstring m_caption;
+    bool m_created = false;
     bool m_running = false;
     const bool m_processLoopback = SupportsProcessLoopback();
-    ULONGLONG m_expires = 0;
+    ULONGLONG m_lastExpires = 0;
+    ULONGLONG m_partialExpires = 0;
     unsigned long long m_revision = 0;
 };
 
@@ -149,6 +191,7 @@ bool App::Open()
     window.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
     if (!window.hIcon || !window.hIconSm || !RegisterClassExW(&window))
         return false;
+    window.style = CS_HREDRAW | CS_VREDRAW;
     window.lpfnWndProc = OverlayProc;
     window.lpszClassName = OverlayClass;
     window.hbrBackground = nullptr;
@@ -182,7 +225,8 @@ bool App::CreateControls()
     m_settingsPath = ExecutablePath();
     m_settingsPath.replace_extension(L".ini");
     const auto defaultModel = m_settingsPath.parent_path() / L"ggml-base.bin";
-    const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel)
+    std::error_code fileError;
+    const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel, fileError)
         ? defaultModel.filename().wstring() : std::wstring{};
     m_settings = LoadAppSettings(m_settingsPath, modelPath);
     dmlib::initDarkMode();
@@ -198,7 +242,7 @@ bool App::CreateControls()
     Add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
         16, 92, 411, 220, Output);
     Add(L"BUTTON", L"更新", WS_TABSTOP, 437, 92, 87, 26, Refresh);
-    Add(L"STATIC", L"", SS_ENDELLIPSIS, 16, 136, 274, 19, Source);
+    Add(L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS, 16, 136, 274, 19, Source);
     Add(L"BUTTON", L"ソフトを選択…", WS_TABSTOP, 294, 131, 133, 26, ChooseApp);
     Add(L"BUTTON", L"全体に戻す", WS_TABSTOP, 437, 131, 87, 26, DesktopAudio);
     Add(L"STATIC", L"認識言語", 0, 16, 180, 75, 21);
@@ -212,6 +256,7 @@ bool App::CreateControls()
     Add(L"BUTTON", L"字幕ログ…", WS_TABSTOP, 276, 218, 110, 26, OpenLog);
     Add(L"STATIC", L"Whisper モデルを選んで開始してください。", SS_LEFT,
         16, 262, 508, 38, Status);
+    m_statusText = L"Whisper モデルを選んで開始してください。";
     ApplyMainSettings();
 
     dmlib::setWindowEraseBgSubclass(m_window);
@@ -232,10 +277,11 @@ void App::UpdateSourceControls()
     const bool desktop = m_settings.Application.empty();
     const auto text = AudioSourceLabel(m_settings, m_target);
     SetDlgItemTextW(m_window, Source, text.c_str());
-    EnableWindow(GetDlgItem(m_window, ChooseApp), !m_running && m_processLoopback);
-    EnableWindow(GetDlgItem(m_window, DesktopAudio), !m_running && !desktop);
-    EnableWindow(GetDlgItem(m_window, Output), !m_running && desktop);
-    EnableWindow(GetDlgItem(m_window, Refresh), !m_running && desktop);
+    SetControlEnabled(m_window, ChooseApp, !m_running && m_processLoopback, StartStop);
+    SetControlEnabled(m_window, DesktopAudio, !m_running && !desktop,
+        m_processLoopback ? ChooseApp : StartStop);
+    SetControlEnabled(m_window, Output, !m_running && desktop, StartStop);
+    SetControlEnabled(m_window, Refresh, !m_running && desktop, StartStop);
 }
 
 void App::RefreshOutputs()
@@ -245,6 +291,7 @@ void App::RefreshOutputs()
 
 void App::PickModel()
 {
+    ModalSiblingGuard guard(m_log);
     const auto file = ChooseExistingFile(m_window, ReadWindowText(GetDlgItem(m_window, Model)),
         L"Whisper モデル (*.bin)\0*.bin\0すべてのファイル (*.*)\0*.*\0", m_settingsPath.parent_path());
     if (!file.empty()) {
@@ -255,10 +302,14 @@ void App::PickModel()
 
 void App::EditSettings()
 {
-    if (!m_running && EditAppSettings(m_window, m_instance, m_settingsPath, m_settings,
+    if (m_running)
+        return;
+    ModalSiblingGuard guard(m_log);
+    if (EditAppSettings(m_window, m_instance, m_settingsPath, m_settings,
             m_target, m_processLoopback)) {
         ApplyMainSettings();
         RefreshTheme(m_window, m_settings.Theme, m_log);
+        ApplyLogTopmost();
         UpdateLog();
     }
 }
@@ -286,28 +337,46 @@ void App::ApplyMainSettings()
     UpdateSourceControls();
 }
 
+void App::SetStatus(const std::wstring& text)
+{
+    if (m_statusText == text)
+        return;
+    m_statusText = text;
+    if (m_window)
+        SetDlgItemTextW(m_window, Status, m_statusText.c_str());
+    if (m_log)
+        SetDlgItemTextW(m_log, IDC_LOG_STATUS, m_statusText.c_str());
+}
+
 void App::SaveSettings()
 {
     if (!SaveAppSettings(m_settingsPath, m_settings))
-        SetDlgItemTextW(m_window, Status, L"設定ファイルを保存できませんでした。");
+        SetStatus(L"設定ファイルを保存できませんでした。");
 }
 
-void App::ToggleTranslation()
+void App::SetTranslationEnabled(bool enabled, HWND owner)
 {
-    const bool enabled = IsDlgButtonChecked(m_window, TranslateCaptions) == BST_CHECKED;
     if (enabled) {
         if (const auto* error = TranslationSettingsError(m_settings.ResolvedTranslation(m_settingsPath.parent_path()))) {
             CheckDlgButton(m_window, TranslateCaptions, BST_UNCHECKED);
-            MessageBoxW(m_window, error, L"字幕の翻訳設定", MB_ICONWARNING);
+            if (m_log)
+                CheckDlgButton(m_log, IDC_LOG_TRANSLATE, BST_UNCHECKED);
+            HWND dialogOwner = owner && IsWindowVisible(owner) ? owner : (IsWindowVisible(m_window) ? m_window : m_log);
+            ModalSiblingGuard guard(dialogOwner == m_log ? m_window : m_log);
+            MessageBoxW(dialogOwner, error, L"字幕の翻訳設定", MB_ICONWARNING);
             return;
         }
     }
+    CheckDlgButton(m_window, TranslateCaptions, enabled ? BST_CHECKED : BST_UNCHECKED);
+    if (m_log)
+        CheckDlgButton(m_log, IDC_LOG_TRANSLATE, enabled ? BST_CHECKED : BST_UNCHECKED);
     if (enabled == m_settings.Translation.Enabled)
         return;
     m_settings.Translation.Enabled = enabled;
     if (m_running) {
         m_recognizer.SetTranslation(m_settings.ResolvedTranslation(m_settingsPath.parent_path()));
-        m_expires = 0;
+        m_lastExpires = 0;
+        m_partialExpires = 0;
         SetCaption({});
     }
     SaveSettings();
@@ -322,12 +391,12 @@ void App::Begin()
     settings.Translation = m_settings.ResolvedTranslation(directory);
     std::error_code error;
     if (!std::filesystem::is_regular_file(settings.Model, error)) {
-        SetDlgItemTextW(m_window, Status, L"読み込む Whisper モデル (.bin) を選んでください。");
+        SetStatus(L"読み込む Whisper モデル (.bin) を選んでください。");
         return;
     }
     if (m_settings.Translation.Enabled) {
         if (const auto* translationError = TranslationSettingsError(settings.Translation)) {
-            SetDlgItemTextW(m_window, Status, translationError);
+            SetStatus(translationError);
             return;
         }
     }
@@ -336,13 +405,13 @@ void App::Begin()
     settings.Gpu = m_settings.Gpu;
     if (!m_settings.Application.empty()) {
         if (!m_processLoopback) {
-            SetDlgItemTextW(m_window, Status, L"この Windows ではソフト単位の音声を取得できません。");
+            SetStatus(L"この Windows ではソフト単位の音声を取得できません。");
             return;
         }
         if (!IsAudioAppRunning(m_target))
             m_target = FindAudioApp(m_settings.Application, m_settings.ApplicationTitle);
         if (!m_target.Process.Id) {
-            SetDlgItemTextW(m_window, Status, L"保存済みのソフトを起動するか、一覧から対象を選び直してください。");
+            SetStatus(L"保存済みのソフトを起動するか、一覧から対象を選び直してください。");
             return;
         }
     }
@@ -353,10 +422,10 @@ void App::Begin()
     }
     m_running = true;
     ClearLog();
-    SetDlgItemTextW(m_window, Status, m_target.Process.Id ? L"選択したソフトに接続中…" : L"音声デバイスに接続中…");
+    SetStatus(m_target.Process.Id ? L"選択したソフトに接続中…" : L"音声デバイスに接続中…");
     SetDlgItemTextW(m_window, StartStop, L"停止");
     for (const auto idToLock : {Model, Browse, Language, Gpu, SettingsOptions})
-        EnableWindow(GetDlgItem(m_window, idToLock), FALSE);
+        SetControlEnabled(m_window, idToLock, false, StartStop);
     UpdateSourceControls();
     UpdateLog();
 }
@@ -373,7 +442,7 @@ void App::End(const wchar_t* status)
         PollTranscript();
     SetCaption({});
     SetDlgItemTextW(m_window, StartStop, L"開始");
-    SetDlgItemTextW(m_window, Status, finalStatus.c_str());
+    SetStatus(finalStatus);
     for (const auto id : {Model, Browse, Language, Gpu, SettingsOptions})
         EnableWindow(GetDlgItem(m_window, id), TRUE);
     UpdateSourceControls();
@@ -420,7 +489,9 @@ void App::ShowLog()
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, ShowMainCommand, L"メイン ウィンドウを表示");
         }
-        AppendHistory(GetDlgItem(m_log, IDC_LOG_HISTORY), m_history);
+        m_displayedLengths.clear();
+        m_deferredLogCues.clear();
+        AppendHistory(GetDlgItem(m_log, IDC_LOG_HISTORY), m_history, m_displayedLengths);
         ApplyLogTopmost();
         UpdateLog();
     }
@@ -448,7 +519,7 @@ void App::UpdateLog()
 {
     if (!m_log)
         return;
-    SetDlgItemTextW(m_log, IDC_LOG_STATUS, ReadWindowText(GetDlgItem(m_window, Status)).c_str());
+    SetDlgItemTextW(m_log, IDC_LOG_STATUS, m_statusText.c_str());
     SetDlgItemTextW(m_log, IDC_LOG_PARTIAL, m_running ? m_transcript.Partial.c_str() : L"");
     CheckDlgButton(m_log, IDC_LOG_OVERLAY, m_showOverlay ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(m_log, IDC_LOG_TRANSLATE, m_settings.Translation.Enabled ? BST_CHECKED : BST_UNCHECKED);
@@ -462,13 +533,28 @@ void App::UpdateLog()
 void App::ClearLog()
 {
     m_history.clear();
+    m_deferredLogCues.clear();
+    m_displayedLengths.clear();
     m_transcript = {};
     m_revision = 0;
-    m_expires = 0;
+    m_lastExpires = 0;
+    m_partialExpires = 0;
     SetCaption({});
     if (m_log)
         SetDlgItemTextW(m_log, IDC_LOG_HISTORY, L"");
     UpdateLog();
+}
+
+void App::FlushLogHistory()
+{
+    if (!m_log || m_deferredLogCues.empty())
+        return;
+    HWND edit = GetDlgItem(m_log, IDC_LOG_HISTORY);
+    if (!edit || GetCapture() == edit)
+        return;
+    auto pending = std::move(m_deferredLogCues);
+    m_deferredLogCues.clear();
+    AppendHistory(edit, pending, m_displayedLengths);
 }
 
 bool App::PollTranscript()
@@ -476,8 +562,16 @@ bool App::PollTranscript()
     std::vector<Transcript::Cue> added;
     if (!m_recognizer.Poll(m_transcript, added))
         return false;
-    if (m_log)
-        AppendHistory(GetDlgItem(m_log, IDC_LOG_HISTORY), added);
+    if (m_log && !added.empty()) {
+        HWND edit = GetDlgItem(m_log, IDC_LOG_HISTORY);
+        if (edit && GetCapture() == edit) {
+            m_deferredLogCues.insert(m_deferredLogCues.end(), added.begin(), added.end());
+        } else {
+            FlushLogHistory();
+            if (edit)
+                AppendHistory(edit, added, m_displayedLengths);
+        }
+    }
     for (auto& cue : added)
         m_history.push_back(std::move(cue));
     return true;
@@ -486,85 +580,101 @@ bool App::PollTranscript()
 INT_PTR CALLBACK App::LogProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
 {
     auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(window, DWLP_USER));
-    if (msg == WM_INITDIALOG) {
-        SetWindowLongPtrW(window, DWLP_USER, lp);
-        SendDlgItemMessageW(window, IDC_LOG_HISTORY, EM_SETLIMITTEXT, 0, 0);
-        LayoutLog(window);
-        dmlib::setDarkWndNotifySafe(window);
-        return TRUE;
-    }
-    if (!app)
-        return FALSE;
-    switch (msg) {
-    case WM_GETMINMAXINFO: {
-        // Wide enough that the three check boxes do not meet the buttons.
-        RECT bounds{0, 0, 370, 150};
-        MapDialogRect(window, &bounds);
-        reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {bounds.right, bounds.bottom};
-        return TRUE;
-    }
-    case WM_SIZE:
-        if (wp != SIZE_MINIMIZED)
+    try {
+        if (msg == WM_INITDIALOG) {
+            SetWindowLongPtrW(window, DWLP_USER, lp);
+            SendDlgItemMessageW(window, IDC_LOG_HISTORY, EM_SETLIMITTEXT, 0, 0);
             LayoutLog(window);
-        return TRUE;
-    case WM_CLOSE:
-        app->CloseLog();
-        return TRUE;
-    case WM_SYSCOMMAND:
-        if ((wp & 0xFFF0) != ShowMainCommand)
-            return FALSE;
-        ShowWindow(app->m_window, IsIconic(app->m_window) ? SW_RESTORE : SW_SHOW);
-        SetForegroundWindow(app->m_window);
-        return TRUE;
-    case WM_NCDESTROY:
-        app->m_log = nullptr;
-        return FALSE;
-    case WM_COMMAND:
-        if (HIWORD(wp) != BN_CLICKED)
-            return FALSE;
-        switch (LOWORD(wp)) {
-        case IDCANCEL:
-            app->CloseLog();
-            return TRUE;
-        case IDC_LOG_TOPMOST:
-            app->m_settings.LogTopmost = IsDlgButtonChecked(window, IDC_LOG_TOPMOST) == BST_CHECKED;
-            app->ApplyLogTopmost();
-            app->SaveSettings();
-            return TRUE;
-        case IDC_LOG_OVERLAY:
-            app->m_showOverlay = IsDlgButtonChecked(window, IDC_LOG_OVERLAY) == BST_CHECKED;
-            if (!app->m_showOverlay)
-                app->SetCaption({});
-            return TRUE;
-        case IDC_LOG_TRANSLATE:
-            SendDlgItemMessageW(app->m_window, TranslateCaptions, BM_CLICK, 0, 0);
-            app->UpdateLog();
-            return TRUE;
-        case IDC_LOG_PAUSE:
-            if (app->m_running) {
-                app->m_paused = !app->m_paused;
-                app->m_recognizer.SetPaused(app->m_paused);
-                app->m_expires = 0;
-                app->SetCaption({});
-                app->UpdateLog();
-            }
-            return TRUE;
-        case IDC_LOG_CLEAR:
-            if (app->m_running)
-                app->m_recognizer.Reset();
-            app->ClearLog();
-            return TRUE;
-        case IDC_LOG_SAVE:
-            if (!SaveTranscript(window, app->m_history))
-                MessageBoxW(window, L"字幕ログを保存できませんでした。", Name, MB_ICONERROR);
+            dmlib::setDarkWndNotifySafe(window);
             return TRUE;
         }
+        if (!app)
+            return FALSE;
+        switch (msg) {
+        case WM_GETMINMAXINFO: {
+            // Wide enough that the three check boxes do not meet the buttons.
+            RECT bounds{0, 0, 370, 150};
+            MapDialogRect(window, &bounds);
+            AdjustWindowRectEx(&bounds,
+                static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)));
+            reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = {
+                bounds.right - bounds.left, bounds.bottom - bounds.top};
+            return TRUE;
+        }
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED)
+                LayoutLog(window);
+            return TRUE;
+        case WM_CLOSE:
+            app->CloseLog();
+            return TRUE;
+        case WM_SYSCOMMAND:
+            if ((wp & 0xFFF0) != ShowMainCommand)
+                return FALSE;
+            ShowWindow(app->m_window, IsIconic(app->m_window) ? SW_RESTORE : SW_SHOW);
+            SetForegroundWindow(app->m_window);
+            return TRUE;
+        case WM_NCDESTROY:
+            app->m_log = nullptr;
+            app->m_displayedLengths.clear();
+            app->m_deferredLogCues.clear();
+            return FALSE;
+        case WM_COMMAND:
+            if (HIWORD(wp) != BN_CLICKED)
+                return FALSE;
+            switch (LOWORD(wp)) {
+            case IDCANCEL:
+                app->CloseLog();
+                return TRUE;
+            case IDC_LOG_TOPMOST:
+                app->m_settings.LogTopmost = IsDlgButtonChecked(window, IDC_LOG_TOPMOST) == BST_CHECKED;
+                app->ApplyLogTopmost();
+                app->SaveSettings();
+                return TRUE;
+            case IDC_LOG_OVERLAY:
+                app->m_showOverlay = IsDlgButtonChecked(window, IDC_LOG_OVERLAY) == BST_CHECKED;
+                if (!app->m_showOverlay)
+                    app->SetCaption({});
+                return TRUE;
+            case IDC_LOG_TRANSLATE:
+                app->SetTranslationEnabled(
+                    IsDlgButtonChecked(window, IDC_LOG_TRANSLATE) == BST_CHECKED, window);
+                app->UpdateLog();
+                return TRUE;
+            case IDC_LOG_PAUSE:
+                if (app->m_running) {
+                    app->m_paused = !app->m_paused;
+                    app->m_recognizer.SetPaused(app->m_paused);
+                    app->m_lastExpires = 0;
+                    app->m_partialExpires = 0;
+                    app->SetCaption({});
+                    app->UpdateLog();
+                }
+                return TRUE;
+            case IDC_LOG_CLEAR:
+                if (app->m_running)
+                    app->m_recognizer.Reset();
+                app->ClearLog();
+                return TRUE;
+            case IDC_LOG_SAVE: {
+                ModalSiblingGuard guard(app->m_window);
+                if (!SaveTranscript(window, app->m_history))
+                    MessageBoxW(window, L"字幕ログを保存できませんでした。", Name, MB_ICONERROR);
+                return TRUE;
+            }
+            }
+        }
+    } catch (...) {
+        MessageBoxW(window, L"字幕ログの処理中にエラーが発生しました。", Name, MB_ICONERROR);
+        return TRUE;
     }
     return FALSE;
 }
 
 void App::Tick()
 {
+    FlushLogHistory();
     if (!m_running)
         return;
     const auto captureStatus = m_loopback.Status();
@@ -592,21 +702,31 @@ void App::Tick()
             return;
         }
         if (captureStatus == S_OK)
-            SetDlgItemTextW(m_window, Status, m_transcript.Status.c_str());
+            SetStatus(m_transcript.Status);
         UpdateLog();
-        if (m_revision != m_transcript.Revision
-                || (!m_settings.Translation.Enabled && previousPartial != m_transcript.Partial)) {
+        if (m_revision != m_transcript.Revision) {
             m_revision = m_transcript.Revision;
-            m_expires = now + CaptionTimeout;
+            m_lastExpires = m_transcript.Last.empty() ? 0 : now + CaptionTimeout;
+        }
+        if (!m_settings.Translation.Enabled) {
+            if (m_transcript.Partial.empty())
+                m_partialExpires = 0;
+            else if (previousPartial != m_transcript.Partial)
+                m_partialExpires = now + CaptionTimeout;
+        } else {
+            m_partialExpires = 0;
         }
     } else if (captureStatus == S_OK && !m_transcript.Status.empty()) {
-        SetDlgItemTextW(m_window, Status, m_transcript.Status.c_str());
+        SetStatus(m_transcript.Status);
     }
-    if (!m_showOverlay || m_paused || now >= m_expires) {
+    if (!m_showOverlay || m_paused) {
         SetCaption({});
+    } else if (!m_settings.Translation.Enabled && !m_transcript.Partial.empty() && now < m_partialExpires) {
+        SetCaption(m_transcript.Partial);
+    } else if (!m_transcript.Last.empty() && now < m_lastExpires) {
+        SetCaption(m_transcript.Last);
     } else {
-        SetCaption(m_settings.Translation.Enabled || m_transcript.Partial.empty()
-            ? m_transcript.Last : m_transcript.Partial);
+        SetCaption({});
     }
 }
 
@@ -629,7 +749,15 @@ void App::PlaceOverlay()
 {
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
-    if (!GetMonitorInfoW(MonitorFromWindow(m_window, MONITOR_DEFAULTTONEAREST), &monitor))
+    HMONITOR targetMonitor = nullptr;
+    if (IsIconic(m_window)) {
+        WINDOWPLACEMENT placement{sizeof(placement)};
+        if (GetWindowPlacement(m_window, &placement))
+            targetMonitor = MonitorFromRect(&placement.rcNormalPosition, MONITOR_DEFAULTTONEAREST);
+    }
+    if (!targetMonitor)
+        targetMonitor = MonitorFromWindow(m_window, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoW(targetMonitor, &monitor))
         return;
     const auto& area = monitor.rcWork;
     const int width = std::min<int>(Scale(980), (area.right - area.left) * 9 / 10);
@@ -689,7 +817,10 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     try {
         switch (msg) {
         case WM_CREATE:
-            return app->CreateControls() ? 0 : -1;
+            if (!app->CreateControls())
+                return -1;
+            app->m_created = true;
+            return 0;
         case WM_COMMAND:
             if ((HIWORD(wp) == EN_KILLFOCUS && LOWORD(wp) == Model)
                     || (HIWORD(wp) == CBN_SELCHANGE && (LOWORD(wp) == Language || LOWORD(wp) == Output))) {
@@ -701,17 +832,23 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             switch (LOWORD(wp)) {
             case Browse: app->PickModel(); return 0;
             case Refresh: app->RefreshOutputs(); return 0;
-            case TranslateCaptions: app->ToggleTranslation(); app->UpdateLog(); return 0;
+            case TranslateCaptions:
+                app->SetTranslationEnabled(
+                    IsDlgButtonChecked(window, TranslateCaptions) == BST_CHECKED, window);
+                app->UpdateLog();
+                return 0;
             case OpenLog: app->ShowLog(); return 0;
             case SettingsOptions: app->EditSettings(); return 0;
             case Gpu: app->ReadMainSettings(); return 0;
             case ChooseApp:
-                if (!app->m_running && app->m_processLoopback
-                        && PickAudioApp(window, app->m_instance, app->m_target)) {
-                    app->m_settings.Application = app->m_target.Path;
-                    app->m_settings.ApplicationTitle = app->m_target.Title;
-                    app->UpdateSourceControls();
-                    app->SaveSettings();
+                if (!app->m_running && app->m_processLoopback) {
+                    ModalSiblingGuard guard(app->m_log);
+                    if (PickAudioApp(window, app->m_instance, app->m_target)) {
+                        app->m_settings.Application = app->m_target.Path;
+                        app->m_settings.ApplicationTitle = app->m_target.Title;
+                        app->UpdateSourceControls();
+                        app->SaveSettings();
+                    }
                 }
                 return 0;
             case DesktopAudio:
@@ -742,8 +879,10 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_EXITSIZEMOVE:
         case WM_DISPLAYCHANGE:
-            if (!app->m_caption.empty())
+            if (!app->m_caption.empty()) {
                 app->PlaceOverlay();
+                InvalidateRect(app->m_overlay, nullptr, FALSE);
+            }
             return 0;
         case WM_CLOSE:
             app->ReadMainSettings();
@@ -758,8 +897,12 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
                 DestroyWindow(app->m_log);
             KillTimer(window, CaptionTimer);
             app->Shutdown();
-            PostQuitMessage(0);
+            if (app->m_created)
+                PostQuitMessage(0);
             return 0;
+        case WM_NCDESTROY:
+            app->m_window = nullptr;
+            break;
         }
     } catch (...) {
         if (msg == WM_CREATE)

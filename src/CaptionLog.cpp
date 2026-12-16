@@ -2,14 +2,22 @@
 #include "PickerResource.h"
 #include "WebVtt.h"
 #include <commdlg.h>
-#include <fstream>
+#include <algorithm>
+#include <filesystem>
+#include <limits>
+#include <string>
 
 namespace {
+std::wstring HistoryLine(const Transcript::Cue& cue)
+{
+    return cue.Clock + L"  " + cue.Text + L"\r\n";
+}
+
 std::wstring HistoryLines(const std::vector<Transcript::Cue>& cues)
 {
     std::wstring lines;
     for (const auto& cue : cues)
-        lines += cue.Clock + L"  " + cue.Text + L"\r\n";
+        lines += HistoryLine(cue);
     return lines;
 }
 
@@ -27,24 +35,76 @@ std::wstring Timestamp(std::wstring time, bool vtt)
     return time;
 }
 
+bool WriteAllBytes(HANDLE file, const char* data, size_t size)
+{
+    size_t offset = 0;
+    while (offset < size) {
+        const DWORD chunk = static_cast<DWORD>((std::min)(size - offset, static_cast<size_t>(1024 * 1024)));
+        DWORD written = 0;
+        if (!WriteFile(file, data + offset, chunk, &written, nullptr) || written == 0)
+            return false;
+        offset += written;
+    }
+    return true;
+}
+
+bool WriteFileAtomically(const std::filesystem::path& target, const std::string& bytes)
+{
+    const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(L".");
+    const auto base = target.filename().wstring();
+    const DWORD pid = GetCurrentProcessId();
+    const ULONGLONG tick = GetTickCount64();
+
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    std::filesystem::path tempPath;
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        tempPath = parent / (base + L".tmp." + std::to_wstring(pid) + L"."
+            + std::to_wstring(tick) + L"." + std::to_wstring(attempt));
+        handle = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
+            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (handle != INVALID_HANDLE_VALUE)
+            break;
+        if (GetLastError() != ERROR_FILE_EXISTS)
+            return false;
+    }
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+
+    const bool ok = WriteAllBytes(handle, bytes.data(), bytes.size()) && FlushFileBuffers(handle);
+    CloseHandle(handle);
+    if (!ok) {
+        DeleteFileW(tempPath.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tempPath.c_str(), target.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tempPath.c_str());
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 // Snapshot the cues before opening the modal file picker, which pumps timer messages.
-// Returns false only when writing failed; true when saved or canceled.
+// Returns false only when writing or the save dialog failed; true when saved or canceled.
 bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
 {
-    wchar_t file[MAX_PATH] = L"WhisperCaption-WASAPI";
+    std::wstring file(32768, L'\0');
+    constexpr wchar_t DefaultName[] = L"WhisperCaption-WASAPI";
+    std::copy_n(DefaultName, std::size(DefaultName), file.data());
+
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = owner;
-    dialog.lpstrFile = file;
-    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrFile = file.data();
+    dialog.nMaxFile = static_cast<DWORD>(file.size());
     dialog.lpstrFilter = L"テキスト (*.txt)\0*.txt\0SubRip (*.srt)\0*.srt\0WebVTT (*.vtt)\0*.vtt\0";
     dialog.lpstrDefExt = L"txt";
     dialog.nFilterIndex = 1;
     dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
     if (!GetSaveFileNameW(&dialog))
-        return true;
+        return CommDlgExtendedError() == 0;
 
     std::wstring content;
     if (dialog.nFilterIndex == 1) {
@@ -61,40 +121,100 @@ bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
                 + L"\r\n" + (vtt ? EscapeWebVtt(cue.Text) : cue.Text) + L"\r\n\r\n";
         }
     }
-    const int length = static_cast<int>(content.size());
-    std::string bytes(WideCharToMultiByte(CP_UTF8, 0, content.data(), length, nullptr, 0, nullptr, nullptr), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, content.data(), length, bytes.data(), static_cast<int>(bytes.size()), nullptr, nullptr);
-    std::ofstream output(file, std::ios::binary);
-    output << bytes;
-    output.close();
-    return !!output;
+    std::string bytes;
+    if (!content.empty()) {
+        if (content.size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
+            return false;
+        const int length = static_cast<int>(content.size());
+        const int utf8Length = WideCharToMultiByte(CP_UTF8, 0, content.data(), length,
+            nullptr, 0, nullptr, nullptr);
+        if (utf8Length <= 0)
+            return false;
+        bytes.resize(static_cast<size_t>(utf8Length));
+        if (WideCharToMultiByte(CP_UTF8, 0, content.data(), length,
+                bytes.data(), utf8Length, nullptr, nullptr) <= 0)
+            return false;
+    }
+    return WriteFileAtomically(std::filesystem::path(file.c_str()), bytes);
 }
 
 
-void AppendHistory(HWND edit, const std::vector<Transcript::Cue>& cues)
+void AppendHistory(HWND edit, const std::vector<Transcript::Cue>& cues,
+    std::deque<size_t>& displayedLengths, size_t maxCues)
 {
     if (cues.empty())
         return;
-    const auto lines = HistoryLines(cues);
+
+    size_t startIndex = 0;
+    bool resetAll = false;
+    if (maxCues > 0 && cues.size() >= maxCues) {
+        startIndex = cues.size() - maxCues;
+        resetAll = true;
+    }
+
+    std::wstring lines;
+    std::vector<size_t> addedLengths;
+    addedLengths.reserve(cues.size() - startIndex);
+    for (size_t i = startIndex; i < cues.size(); ++i) {
+        const auto line = HistoryLine(cues[i]);
+        addedLengths.push_back(line.size());
+        lines += line;
+    }
+
     SCROLLINFO scroll{};
     scroll.cbSize = sizeof(scroll);
     scroll.fMask = SIF_POS | SIF_PAGE | SIF_RANGE;
     const bool bottom = !GetScrollInfo(edit, SB_VERT, &scroll)
         || scroll.nPos + static_cast<int>(scroll.nPage) > scroll.nMax;
-    DWORD start, end;
+    DWORD start = 0, end = 0;
     SendMessage(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
     const auto first = SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+
     SendMessage(edit, WM_SETREDRAW, FALSE, 0);
-    const int length = GetWindowTextLengthW(edit);
-    SendMessage(edit, EM_SETSEL, length, length);
-    SendMessage(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(lines.c_str()));
-    SendMessage(edit, EM_SETSEL, start, end);
+    if (resetAll) {
+        SetWindowTextW(edit, lines.c_str());
+        displayedLengths.assign(addedLengths.begin(), addedLengths.end());
+        start = end = 0;
+    } else {
+        const int length = GetWindowTextLengthW(edit);
+        SendMessage(edit, EM_SETSEL, length, length);
+        SendMessage(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(lines.c_str()));
+        for (size_t len : addedLengths)
+            displayedLengths.push_back(len);
+
+        size_t trimChars = 0;
+        while (maxCues > 0 && displayedLengths.size() > maxCues) {
+            trimChars += displayedLengths.front();
+            displayedLengths.pop_front();
+        }
+        if (trimChars > 0) {
+            const auto linesBefore = SendMessage(edit, EM_GETLINECOUNT, 0, 0);
+            SendMessage(edit, EM_SETSEL, 0, static_cast<LPARAM>(trimChars));
+            SendMessage(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(L""));
+            const auto linesAfter = SendMessage(edit, EM_GETLINECOUNT, 0, 0);
+            const auto removedLines = (std::max)(LRESULT(0), linesBefore - linesAfter);
+            const DWORD trim = static_cast<DWORD>((std::min)(trimChars, static_cast<size_t>((std::numeric_limits<DWORD>::max)())));
+            start = start > trim ? start - trim : 0;
+            end = end > trim ? end - trim : 0;
+            SendMessage(edit, EM_SETSEL, start, end);
+            if (bottom) {
+                SendMessage(edit, WM_VSCROLL, SB_BOTTOM, 0);
+            } else {
+                const auto targetLine = (std::max)(LRESULT(0), first - removedLines);
+                SendMessage(edit, EM_LINESCROLL, 0, targetLine - SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
+            }
+            SendMessage(edit, WM_SETREDRAW, TRUE, 0);
+            RedrawWindow(edit, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return;
+        }
+        SendMessage(edit, EM_SETSEL, start, end);
+    }
     if (bottom)
         SendMessage(edit, WM_VSCROLL, SB_BOTTOM, 0);
-    else
+    else if (!resetAll)
         SendMessage(edit, EM_LINESCROLL, 0, first - SendMessage(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
     SendMessage(edit, WM_SETREDRAW, TRUE, 0);
-    InvalidateRect(edit, nullptr, TRUE);
+    RedrawWindow(edit, nullptr, nullptr, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 void LayoutLog(HWND window)
