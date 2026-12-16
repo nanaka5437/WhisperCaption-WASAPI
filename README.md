@@ -19,7 +19,7 @@ CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を�
 
 ## モデルと翻訳サーバーのセットアップ
 
-アプリを終了し、EXE と同じフォルダーの PowerShell で実行します。音声認識だけの場合は最初の例、翻訳も使う場合は次の例を選びます。
+アプリを終了し、EXE と同じフォルダーの PowerShell で実行します（`setup.ps1` は Windows 10 バージョン 1803 以降に標準搭載の `curl.exe` を使用します）。音声認識だけの場合は最初の例、翻訳も使う場合は次の例を選びます。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\setup.ps1 -Model small
@@ -34,9 +34,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destina
 
 - `-Model` は `large-v3-turbo-q5_0`（既定）、`large-v3-turbo-q8_0`、`large-v3-turbo`、`medium`、`small` から選択します。EXE の隣に配置し、選択モデルを更新します。
 - `-Translation` は llama.cpp b13171 を `llama.cpp\` に、TranslateGemma 4B Q4_K_M を `models\` に配置し、自動起動と翻訳を有効にします。既存のポートと翻訳先は維持します。新規設定はポート 18082、翻訳先 ja です。省略時は翻訳設定を変更しません。
-- `-Backend` は翻訳サーバー用です。`auto`（既定）は NVIDIA ドライバーに応じて `cuda-13.5` または `cuda-12.4` を選び、検出できない場合は `vulkan` を選びます。`cpu` も指定できます。Whisper 用 CUDA ランタイムは別途必要です。
+- `-Backend` は翻訳サーバー用です。`auto`（既定）は NVIDIA ドライバーに応じて `cuda-13.5`（R580 以降）または `cuda-12.4`（527.41 以降）を選び、未対応ドライバーや非 NVIDIA 環境では `vulkan` を選びます。`cpu` も指定できます。Whisper 用 CUDA ランタイムは別途必要です。
 - `-ExeName 字幕.TV.exe` のように改名した EXE を指定できます。モデルとサーバーの相対パスを EXE と同名の INI に保存します。
-- `-Build .\build\Release` は EXE と DLL を配置先へコピーします。Ninja の場合は実際に EXE があるフォルダーを指定します。リポジトリの `scripts\setup.ps1` の既定の配置先は `out` です。
+- `-Build .\build\Release` は EXE と DLL を配置先へコピーし、別フォルダーへ再配置する場合はビルド元に存在しない古い `ggml-*.dll` を削除します。Ninja の場合は実際に EXE があるフォルダーを指定します。リポジトリの `scripts\setup.ps1` の既定の配置先は `out` です。
 
 ダウンロードは SHA-256 で検証し、ハッシュの合う既存モデルは再利用します。同じ版とバックエンドをセットアップ済みで必要なファイルがある場合はサーバーを再利用します。手動配置したサーバーなどを入れ替えるときは、以前のフォルダーを `llama-server-backup-*` に残します。不要になったバックアップは手動で削除できます。
 

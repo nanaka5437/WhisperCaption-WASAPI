@@ -26,6 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$PSNativeCommandUseErrorActionPreference = $false
 
 # Pinned downloads. Update the build and the hashes together.
 $LlamaBuild = 'b13171'
@@ -56,7 +57,7 @@ $Gemma = @{
 }
 
 function Test-Hash([string]$Path, [string]$Hash) {
-    (Test-Path -LiteralPath $Path) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash
+    (Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash
 }
 
 # Downloads to Path, unless a file with the hash is there. A partial download
@@ -65,6 +66,9 @@ function Get-Verified([string]$Url, [string]$Path, [string]$Hash) {
     if (Test-Hash $Path $Hash) {
         Write-Host "  そのまま使います: $(Split-Path $Path -Leaf)"
         return
+    }
+    if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
+        throw 'curl.exe が見つかりません。Windows 10 バージョン 1803 以降で実行してください。'
     }
     Write-Host "  ダウンロード中: $(Split-Path $Path -Leaf)"
     $part = "$Path.part"
@@ -82,15 +86,43 @@ function Get-Verified([string]$Url, [string]$Path, [string]$Hash) {
     Move-Item -LiteralPath $part -Destination $Path -Force
 }
 
+function Expand-ZipLiteral([string]$ArchivePath, [string]$DestinationPath) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $fullDest = [IO.Path]::GetFullPath($DestinationPath)
+    if (-not $fullDest.EndsWith([IO.Path]::DirectorySeparatorChar)) {
+        $fullDest += [IO.Path]::DirectorySeparatorChar
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $target = [IO.Path]::GetFullPath((Join-Path $fullDest $entry.FullName))
+            if (-not $target.StartsWith($fullDest, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "アーカイブに不正なパスが含まれています: $($entry.FullName)"
+            }
+            if ([string]::IsNullOrEmpty($entry.Name)) {
+                [IO.Directory]::CreateDirectory($target) | Out-Null
+            } else {
+                $parent = [IO.Path]::GetDirectoryName($target)
+                if ($parent) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 function Select-Backend {
     if ($Backend -ne 'auto') { return $Backend.ToLowerInvariant() }
     $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
     if ($smi) {
         $driver = (& $smi.Source --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)
-        if ($driver -match '^(\d+)') {
-            # CUDA 13 needs the R580 driver or later.
-            if ([int]$Matches[1] -ge 580) { return 'cuda-13.5' }
-            return 'cuda-12.4'
+        if ($LASTEXITCODE -eq 0 -and $driver -match '^(\d+)(?:\.(\d+))?') {
+            $major = [int]$Matches[1]
+            $minor = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
+            # CUDA 13 needs the R580 driver or later; CUDA 12.x requires R525 (527.41+).
+            if ($major -ge 580) { return 'cuda-13.5' }
+            if ($major -gt 527 -or ($major -eq 527 -and $minor -ge 41)) { return 'cuda-12.4' }
         }
     }
     return 'vulkan'
@@ -106,19 +138,23 @@ if (-not $Destination) {
 }
 if ($ExeName -notmatch '^[^\\/:*?"<>|]+\.exe$') { throw 'ExeName には EXE のファイル名だけを指定してください。' }
 if ($Build) {
-    $source = (Resolve-Path -LiteralPath $Build).Path
+    $source = (Resolve-Path -LiteralPath $Build).ProviderPath
     $built = Join-Path $source 'WhisperCaption-WASAPI.exe'
-    foreach ($file in 'WhisperCaption-WASAPI.exe', 'whisper.dll', 'ggml.dll') {
+    foreach ($file in 'WhisperCaption-WASAPI.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll') {
         if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) { throw "ビルド結果がありません: $file" }
+    }
+    if (-not (Get-ChildItem -LiteralPath $source -Filter 'ggml-cpu-*.dll' -File)) {
+        throw 'ビルド結果がありません: ggml-cpu-*.dll'
     }
     [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)) | Out-Null
 }
-$folder = (Resolve-Path -LiteralPath $Destination).Path
+$folder = (Resolve-Path -LiteralPath $Destination).ProviderPath
 $app = Join-Path $folder $ExeName
 $ini = [IO.Path]::ChangeExtension($app, '.ini')
 $server = Join-Path $folder 'llama.cpp'
 $serverExe = Join-Path $server 'llama-server.exe'
-if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($app)), 'llama-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app -or ($Translation -and $_.Path -eq $serverExe) }) {
+$appProcessPattern = [Management.Automation.WildcardPattern]::Escape([IO.Path]::GetFileNameWithoutExtension($app))
+if (Get-Process -Name $appProcessPattern, 'llama-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app -or ($Translation -and $_.Path -eq $serverExe) }) {
     throw '対象のアプリと翻訳サーバーを終了してから実行してください。'
 }
 if ($Build) {
@@ -127,9 +163,19 @@ if ($Build) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $scriptTarget -Force
     }
     if ($built -ne $app) { Copy-Item -LiteralPath $built -Destination $app -Force }
-    foreach ($dll in Get-ChildItem -LiteralPath $source -Filter '*.dll' -File) {
+    $sourceDlls = @(Get-ChildItem -LiteralPath $source -Filter '*.dll' -File)
+    $sourceNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($dll in $sourceDlls) {
+        [void]$sourceNames.Add($dll.Name)
         if ($dll.FullName -ne (Join-Path $folder $dll.Name)) {
             Copy-Item -LiteralPath $dll.FullName -Destination $folder -Force
+        }
+    }
+    if ($source -ne $folder) {
+        foreach ($stale in Get-ChildItem -LiteralPath $folder -Filter 'ggml-*.dll' -File) {
+            if (-not $sourceNames.Contains($stale.Name)) {
+                Remove-Item -LiteralPath $stale.FullName -Force
+            }
         }
     }
 }
@@ -158,12 +204,12 @@ if ($Translation) {
         }
         return $true
     }
-    if ((Test-Path -LiteralPath $stamp) -and ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -eq $version -and
+    if ((Test-Path -LiteralPath $stamp -PathType Leaf) -and ([string](Get-Content -LiteralPath $stamp -Raw)).Trim() -eq $version -and
             (Test-ServerFiles $server)) {
         Write-Host "  そのまま使います: $version"
     } else {
         $download = Join-Path $folder 'llama-server-download'
-        New-Item -ItemType Directory -Force -Path $download | Out-Null
+        [IO.Directory]::CreateDirectory($download) | Out-Null
         foreach ($package in $LlamaPackages[$kind]) {
             Get-Verified "$LlamaRelease/$($package.Name)" (Join-Path $download $package.Name) $package.Hash
         }
@@ -171,12 +217,13 @@ if ($Translation) {
         $id = [guid]::NewGuid().ToString('N')
         $stage = Join-Path $folder "llama-server-new-$id"
         $backup = Join-Path $folder "llama-server-backup-$id"
-        New-Item -ItemType Directory -Path $stage | Out-Null
+        [IO.Directory]::CreateDirectory($stage) | Out-Null
         $existing = Test-Path -LiteralPath $server -PathType Container
         $moved = $false
+        $committed = $false
         try {
             foreach ($package in $LlamaPackages[$kind]) {
-                Expand-Archive -LiteralPath (Join-Path $download $package.Name) -DestinationPath $stage -Force
+                Expand-ZipLiteral (Join-Path $download $package.Name) $stage
             }
             if (-not (Test-ServerFiles $stage)) {
                 throw "展開したフォルダーに llama-server.exe または必要な DLL がありません: $stage"
@@ -187,15 +234,28 @@ if ($Translation) {
                 $moved = $true
             }
             [IO.Directory]::Move($stage, $server)
-        } catch {
-            # Put the previous installation back and leave nothing half-made behind.
-            if ($moved) { [IO.Directory]::Move($backup, $server) }
-            if ((Test-Path -LiteralPath $stage) -and (Resolve-Path -LiteralPath $stage).Path -eq $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue }
-            throw
+            $committed = $true
+        } finally {
+            if (-not $committed) {
+                # Put the previous installation back even on Ctrl+C (PipelineStoppedException).
+                if ($moved) {
+                    try {
+                        [IO.Directory]::Move($backup, $server)
+                    } catch {
+                        Write-Warning "旧フォルダーの復元に失敗しました ($backup): $($_.Exception.Message)"
+                    }
+                }
+                if ((Test-Path -LiteralPath $stage) -and (Resolve-Path -LiteralPath $stage).ProviderPath -eq $stage) {
+                    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue
+                }
+            }
         }
         if ($existing) { Write-Host "  旧フォルダーを保存しました: $backup" }
         foreach ($package in $LlamaPackages[$kind]) {
             Remove-Item -LiteralPath (Join-Path $download $package.Name) -ErrorAction Continue
+        }
+        if (-not (Get-ChildItem -LiteralPath $download -Force -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $download -ErrorAction SilentlyContinue
         }
         Write-Host "  展開しました: $server"
     }
@@ -241,6 +301,11 @@ try {
         Set-ProfileValue Translation Model 'local' -DefaultOnly
         Set-ProfileValue Translation ServerArgs '-c 2048 -np 1 -ngl 99 --jinja' -DefaultOnly
     }
+    [WasapiSetup.Profile]::WritePrivateProfileString(
+        [System.Management.Automation.Language.NullString]::Value,
+        [System.Management.Automation.Language.NullString]::Value,
+        [System.Management.Automation.Language.NullString]::Value,
+        $tempIni) | Out-Null
     if (Test-Path -LiteralPath $ini) { [IO.File]::Replace($tempIni, $ini, [System.Management.Automation.Language.NullString]::Value) }
     else { [IO.File]::Move($tempIni, $ini) }
 } finally {
