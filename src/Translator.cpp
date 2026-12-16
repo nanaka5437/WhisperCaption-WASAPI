@@ -103,11 +103,11 @@ std::wstring ReadLimitedUtf8(const IHttpContent &content, ULONGLONG deadline, co
 	}
 	if (utf8.empty())
 		return {};
-	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+	const int wideLen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
 	if (wideLen <= 0)
 		throw winrt::hresult_error(E_FAIL, L"Invalid UTF-8 HTTP response");
 	std::wstring wide(static_cast<size_t>(wideLen), L'\0');
-	if (MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), wideLen) <= 0)
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), wide.data(), wideLen) <= 0)
 		throw winrt::hresult_error(E_FAIL, L"Invalid UTF-8 HTTP response");
 	return wide;
 }
