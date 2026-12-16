@@ -43,6 +43,9 @@ AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstrin
         settings.Translation = ReadTranslation(path.parent_path() / L"translation.ini");
         return settings;
     }
+    const auto theme = ReadText(path, L"Appearance", L"Theme");
+    settings.Theme = theme == L"dark" ? AppTheme::Dark :
+        theme == L"light" ? AppTheme::Light : AppTheme::System;
     settings.Model = ReadText(path, L"Recognition", L"Model", defaultModel);
     const auto language = ReadText(path, L"Recognition", L"Language", L"ja");
     settings.Language = language == L"en" ? "en" : language == L"auto" ? "auto" : "ja";
@@ -82,6 +85,10 @@ bool SaveAppSettings(const std::filesystem::path& path, const AppSettings& setti
     append(L"Server", translation.Server);
     append(L"ServerModel", translation.ServerModel);
     append(L"ServerArgs", translation.ServerArgs);
+
+    contents += L"\r\n[Appearance]\r\n";
+    append(L"Theme", settings.Theme == AppTheme::Dark ? L"dark" :
+        settings.Theme == AppTheme::Light ? L"light" : L"system");
 
     // Replace every section together, after writing the complete UTF-16 file.
     wchar_t temporary[MAX_PATH]{};

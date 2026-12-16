@@ -3,7 +3,10 @@
 #include "Recognizer.h"
 #include <filesystem>
 
+enum class AppTheme { System, Light, Dark };
+
 struct AppSettings {
+    AppTheme Theme = AppTheme::System;
     std::wstring Model;
     std::string Language = "ja";
     bool Gpu = true;

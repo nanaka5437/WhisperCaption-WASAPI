@@ -35,6 +35,12 @@ CPU ビルドが既定です。NVIDIA CUDA を使う場合は CUDA Toolkit を�
 
 確定した字幕テキストを `127.0.0.1` の OpenAI 互換 API に送り、翻訳が得られない場合やサーバーの起動中は原文を表示します。自動起動のログは `%TEMP%\WhisperCaption-WASAPI-llama-server.log` に出力します。
 
+## テーマ
+
+「設定…」の「テーマ」で「Windows に合わせる」（初期値）、「ライト」、「ダーク」を選択し、OK で反映します。メイン画面、設定画面、ソフト選択画面に適用し、字幕の配色は維持します。INI の `[Appearance]` に `Theme`（`system` / `light` / `dark`）を保存します。
+
+[win32-darkmodelib](https://github.com/ozone10/win32-darkmodelib/tree/e8ec95ba631462f01e238e63f7d06c1e6829a7a1) を静的リンクしています。ソースとライセンス（MPL-2.0、一部 MIT など）は `third_party/darkmodelib` にあります。
+
 ## 設定ファイル
 
 `設定…` から、Whisper モデル、認識言語、GPU、出力デバイスまたは対象ソフト、翻訳の設定を編集できます。`OK` で起動した実行ファイルと同じフォルダーに、拡張子だけを `.ini` に変えた名前でまとめて保存します。`WhisperCaption-WASAPI.exe` は `WhisperCaption-WASAPI.ini`、`字幕.TV.exe` は `字幕.TV.ini` を読み書きします。改名後も設定を引き継ぐには、INI ファイルも同じ名前に変更してください。メイン画面での変更も同じファイルに保存されます。対象ソフトは実行ファイルのパスとウィンドウ名で記録します。

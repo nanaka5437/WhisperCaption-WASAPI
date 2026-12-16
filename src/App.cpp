@@ -1,4 +1,7 @@
 #include <windows.h>
+#include <Darkmodelib.h>
+
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #include <objbase.h>
 #include <algorithm>
 #include <cwchar>
@@ -32,6 +35,33 @@ std::filesystem::path ExecutablePath()
         throw std::runtime_error("Cannot determine the executable path");
     path.resize(length);
     return path;
+}
+
+void ConfigureTheme(AppTheme theme)
+{
+    HIGHCONTRASTW contrast{sizeof(HIGHCONTRASTW), 0, nullptr};
+    const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
+        && (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    const bool dark = theme == AppTheme::Dark || (theme == AppTheme::System && dmlib::isDarkModeReg());
+    const auto mode = highContrast ? dmlib::DarkModeType::classic :
+        dark ? dmlib::DarkModeType::dark : dmlib::DarkModeType::light;
+    dmlib::setDarkModeConfigEx(static_cast<UINT>(mode));
+    dmlib::setDefaultColors(true);
+}
+
+void RefreshTheme(HWND main, AppTheme theme)
+{
+    ConfigureTheme(theme);
+    // Only the main window and our two modal dialogs use this theme.
+    for (HWND window = GetLastActivePopup(main); window; window = GetWindow(window, GW_OWNER)) {
+        if (window == main || GetDlgItem(window, IDC_SETTINGS_THEME) || GetDlgItem(window, IDC_AUDIO_APP_LIST)) {
+            dmlib::setDarkTitleBarEx(window, true);
+            dmlib::setChildCtrlsTheme(window);
+            RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+        }
+        if (window == main)
+            break;
+    }
 }
 
 int Scale(int size)
@@ -135,6 +165,8 @@ bool App::CreateControls()
     const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel)
         ? defaultModel.wstring() : std::wstring{};
     m_settings = LoadAppSettings(m_settingsPath, modelPath);
+    dmlib::initDarkMode();
+    ConfigureTheme(m_settings.Theme);
     if (GetFileAttributesW(m_settingsPath.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
         SaveAppSettings(m_settingsPath, m_settings);
     if (m_processLoopback && !m_settings.Application.empty())
@@ -161,6 +193,8 @@ bool App::CreateControls()
         16, 262, 508, 38, Status);
     ApplyMainSettings();
 
+    dmlib::setWindowEraseBgSubclass(m_window);
+    dmlib::setDarkWndNotifySafe(m_window);
     m_captionFont = CreateFontW(-Scale(32), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Yu Gothic UI");
@@ -201,8 +235,10 @@ void App::PickModel()
 void App::EditSettings()
 {
     if (!m_running && EditAppSettings(m_window, m_instance, m_settingsPath, m_settings,
-            m_target, m_processLoopback))
+            m_target, m_processLoopback)) {
         ApplyMainSettings();
+        RefreshTheme(m_window, m_settings.Theme);
+    }
 }
 
 void App::ReadMainSettings()
@@ -496,6 +532,11 @@ LRESULT CALLBACK App::MainProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
                     app->Begin();
                 return 0;
             }
+            break;
+        case WM_SETTINGCHANGE:
+            if (wp == SPI_SETHIGHCONTRAST || (app->m_settings.Theme == AppTheme::System
+                    && lp && wcscmp(reinterpret_cast<LPCWSTR>(lp), L"ImmersiveColorSet") == 0))
+                RefreshTheme(window, app->m_settings.Theme);
             break;
         case WM_TIMER:
             if (wp == CaptionTimer)

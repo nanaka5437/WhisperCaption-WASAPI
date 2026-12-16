@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 #include "PickerResource.h"
+#include <Darkmodelib.h>
 
 #include <commdlg.h>
 #include <algorithm>
@@ -57,6 +58,9 @@ void ShowSource(HWND window, const SettingsDraft& draft)
 
 void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
 {
+    const auto theme = SendDlgItemMessageW(window, IDC_SETTINGS_THEME, CB_GETCURSEL, 0, 0);
+    if (theme != CB_ERR)
+        settings.Theme = static_cast<AppTheme>(theme);
     settings.Model = Trim(ReadWindowText(GetDlgItem(window, IDC_SETTINGS_MODEL)));
     settings.Language = SelectedLanguage(GetDlgItem(window, IDC_SETTINGS_LANGUAGE));
     settings.Gpu = IsDlgButtonChecked(window, IDC_SETTINGS_GPU) == BST_CHECKED;
@@ -78,6 +82,9 @@ void ReadDialog(HWND window, const SettingsDraft& draft, AppSettings& settings)
 void FillDialog(HWND window, SettingsDraft& draft)
 {
     const auto& settings = draft.Settings;
+    for (const auto label : {L"Windows に合わせる", L"ライト", L"ダーク"})
+        SendDlgItemMessageW(window, IDC_SETTINGS_THEME, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    SendDlgItemMessageW(window, IDC_SETTINGS_THEME, CB_SETCURSEL, static_cast<WPARAM>(settings.Theme), 0);
     const auto& translation = settings.Translation;
     SetDlgItemTextW(window, IDC_SETTINGS_MODEL, settings.Model.c_str());
     HWND language = GetDlgItem(window, IDC_SETTINGS_LANGUAGE);
@@ -118,6 +125,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             draft = reinterpret_cast<SettingsDraft*>(lp);
             SetWindowLongPtrW(window, DWLP_USER, reinterpret_cast<LONG_PTR>(draft));
             FillDialog(window, *draft);
+            dmlib::setDarkWndNotifySafe(window);
             return TRUE;
         }
         if (msg != WM_COMMAND || !draft)

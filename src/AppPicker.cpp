@@ -1,5 +1,6 @@
 #include "AppPicker.h"
 #include "PickerResource.h"
+#include <Darkmodelib.h>
 
 #include <audiopolicy.h>
 #include <dwmapi.h>
@@ -178,6 +179,7 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
             picker = reinterpret_cast<Picker*>(lp);
             SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(picker));
             picker->Refresh(dialog);
+            dmlib::setDarkWndNotifySafe(dialog);
             return TRUE;
         }
         if (msg != WM_COMMAND || !picker)
