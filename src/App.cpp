@@ -9,6 +9,7 @@
 #include <vector>
 #include "AppPicker.h"
 #include "Loopback.h"
+#include "PickerResource.h"
 #include "Recognizer.h"
 
 namespace {
@@ -86,19 +87,24 @@ private:
 
 bool App::Open()
 {
-    WNDCLASSW window{};
+    WNDCLASSEXW window{};
+    window.cbSize = sizeof(window);
     window.hInstance = m_instance;
     window.lpfnWndProc = MainProc;
     window.lpszClassName = Name;
     window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    window.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    window.hIcon = LoadIconW(m_instance, MAKEINTRESOURCEW(IDI_CAPTION_APP));
+    window.hIconSm = static_cast<HICON>(LoadImageW(m_instance, MAKEINTRESOURCEW(IDI_CAPTION_APP),
+        IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
     window.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    if (!RegisterClassW(&window))
+    if (!window.hIcon || !window.hIconSm || !RegisterClassExW(&window))
         return false;
     window.lpfnWndProc = OverlayProc;
     window.lpszClassName = OverlayClass;
     window.hbrBackground = nullptr;
-    if (!RegisterClassW(&window))
+    window.hIcon = nullptr;
+    window.hIconSm = nullptr;
+    if (!RegisterClassExW(&window))
         return false;
 
     constexpr DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;

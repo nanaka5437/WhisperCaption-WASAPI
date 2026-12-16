@@ -22,6 +22,8 @@ add_subdirectory("${WHISPER_CPP_DIR}" whisper.cpp EXCLUDE_FROM_ALL)
 
 add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
     src/Recognizer.cpp src/Translator.cpp)
+set_property(SOURCE src/AppPicker.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/WhisperCaption.ico")
 target_compile_features(WhisperCaption-WASAPI PRIVATE cxx_std_20)
 target_compile_definitions(WhisperCaption-WASAPI PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(WhisperCaption-WASAPI PRIVATE /utf-8 /W4)

@@ -1,5 +1,6 @@
 #pragma once
 
+#define IDI_CAPTION_APP 100
 #define IDD_AUDIO_APPS 300
 #define IDC_AUDIO_APP_LIST 301
 #define IDC_REFRESH_AUDIO_APPS 302
