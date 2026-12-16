@@ -60,7 +60,7 @@ public:
 	// Captions waiting for translation are shown untranslated.
 	void SetTranslation(const TranslationSettings &settings);
 	void Push(const short *data, size_t frames, int channels);
-	bool Poll(Transcript &result);
+	bool Poll(Transcript &result, std::vector<Transcript::Cue> &added);
 
 private:
 	static constexpr wchar_t ServerStarting[] = L" / 翻訳サーバー起動中";
@@ -103,6 +103,7 @@ private:
 	unsigned long long m_PushedAt = 0; // FILETIME (UTC) when the last buffered sample arrived
 	bool m_Dirty = false;
 	Transcript m_Result;
+	std::vector<Transcript::Cue> m_Published;
 
 	// Ten seconds of mono 48 kHz PCM, so that a slow inference does not lose
 	// audio. Drop oldest samples on overflow.

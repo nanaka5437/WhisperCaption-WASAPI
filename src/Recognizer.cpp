@@ -268,6 +268,7 @@ void Recognizer::Reset()
 	std::lock_guard lock(m_Mutex);
 	++m_Generation;
 	m_Pending.clear();
+	m_Published.clear();
 	m_LastSource.clear();
 	m_TranslationStatus.clear();
 	m_Buffer.Clear();
@@ -336,12 +337,14 @@ void Recognizer::Push(const short *data, size_t frames, int channels)
 	m_Changed.notify_one();
 }
 
-bool Recognizer::Poll(Transcript &result)
+bool Recognizer::Poll(Transcript &result, std::vector<Transcript::Cue> &added)
 {
 	std::lock_guard lock(m_Mutex);
 	if (!m_Dirty)
 		return false;
 	result = m_Result;
+	added.clear();
+	added.swap(m_Published);
 	if (m_Running && !m_Paused)
 		result.Status += m_TranslationStatus;
 	m_Dirty = false;
@@ -355,6 +358,7 @@ void Recognizer::Publish(Transcript::Cue cue, unsigned epoch)
 		m_Result.Last = cue.Text;
 		++m_Result.Revision;
 	}
+	m_Published.push_back(std::move(cue));
 	m_Dirty = true;
 }
 

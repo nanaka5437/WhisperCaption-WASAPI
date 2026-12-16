@@ -32,7 +32,7 @@ target_compile_definitions(darkmodelib PRIVATE UNICODE _UNICODE NOMINMAX WIN32_L
     _DARKMODELIB_NO_INI_CONFIG)
 target_compile_options(darkmodelib PRIVATE /utf-8)
 
-add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/AppSettings.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
+add_executable(WhisperCaption-WASAPI WIN32 src/App.cpp src/CaptionLog.cpp src/AppSettings.cpp src/AppPicker.cpp src/AppPicker.rc src/Loopback.cpp
     src/Recognizer.cpp src/SettingsDialog.cpp src/Translator.cpp)
 set_property(SOURCE src/AppPicker.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/WhisperCaption.ico")
