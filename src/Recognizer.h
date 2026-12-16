@@ -62,6 +62,7 @@ public:
 	// Captions waiting for translation are shown untranslated.
 	void SetTranslation(const TranslationSettings &settings);
 	void Push(const short *data, size_t frames, int channels);
+	void NotifyDiscontinuity();
 	bool Poll(Transcript &result, std::vector<Transcript::Cue> &added);
 
 private:

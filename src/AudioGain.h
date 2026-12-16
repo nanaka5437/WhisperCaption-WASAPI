@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 // Automatic gain before inference. Quiet audio (a player turned down, a soft
@@ -14,17 +15,20 @@ constexpr float PeakLimit = 0.9f; // Headroom: never clip
 // Gain for a window with this RMS level and peak. Never attenuates.
 inline float Gain(float rms, float peak)
 {
-	if (rms <= 0 || peak <= 0)
+	if (!std::isfinite(rms) || !std::isfinite(peak) || rms <= 0.0f || peak <= 0.0f)
 		return 1.0f;
 	const float gain = std::min({MaxGain, TargetRms / rms, PeakLimit / peak});
-	return std::max(1.0f, gain);
+	return std::isfinite(gain) ? std::max(1.0f, gain) : 1.0f;
 }
 
 inline float Peak(const std::vector<float> &samples)
 {
-	float peak = 0;
-	for (float sample : samples)
+	float peak = 0.0f;
+	for (float sample : samples) {
+		if (!std::isfinite(sample))
+			return std::numeric_limits<float>::quiet_NaN();
 		peak = std::max(peak, std::abs(sample));
+	}
 	return peak;
 }
 

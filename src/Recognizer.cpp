@@ -324,17 +324,43 @@ void Recognizer::SetPaused(bool paused)
 
 void Recognizer::Push(const short *data, size_t frames, int channels)
 {
-	std::unique_lock lock(m_Mutex, std::try_to_lock);
 	// With spatial audio TVTest does not downmix, so 22.2ch arrives as 24 channels.
-	if (!lock || m_Stop || m_Paused || channels < 1 || channels > 32)
+	if (!data || frames == 0 || channels < 1 || channels > 32)
 		return;
-	for (size_t i = 0; i < frames; ++i) {
-		int sum = 0;
-		for (int ch = 0; ch < channels; ++ch)
-			sum += *data++;
-		m_Buffer.Push(static_cast<short>(sum / channels));
+	if (m_Stop.load(std::memory_order_relaxed))
+		return;
+	constexpr size_t StackFrames = 1024;
+	short stackBuffer[StackFrames];
+	std::vector<short> heapBuffer;
+	const short *mono = data;
+	if (channels > 1) {
+		short *dest = stackBuffer;
+		if (frames > StackFrames) {
+			heapBuffer.resize(frames);
+			dest = heapBuffer.data();
+		}
+		for (size_t i = 0; i < frames; ++i) {
+			int sum = 0;
+			for (int ch = 0; ch < channels; ++ch)
+				sum += *data++;
+			dest[i] = static_cast<short>(sum / channels);
+		}
+		mono = dest;
 	}
+	std::lock_guard lock(m_Mutex);
+	if (m_Stop || m_Paused)
+		return;
+	m_Buffer.Push(mono, frames);
 	m_PushedAt = Now();
+	m_Changed.notify_one();
+}
+
+void Recognizer::NotifyDiscontinuity()
+{
+	std::lock_guard lock(m_Mutex);
+	if (m_Stop || m_Paused)
+		return;
+	m_Buffer.MarkDiscontinuity();
 	m_Changed.notify_one();
 }
 
@@ -477,7 +503,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 				window.clear();
 				continue;
 			}
-			if (m_Buffer.Dropped()) {
+			if (m_Buffer.Dropped() || m_Buffer.Discontinuous()) {
 				// A gap breaks both the filter history and the recognition window.
 				windowStart += static_cast<long long>(window.size()) + m_Buffer.Dropped() / 3;
 				window.clear();
