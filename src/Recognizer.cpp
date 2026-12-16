@@ -85,10 +85,13 @@ std::string Narrow(const std::wstring &text)
 
 std::wstring Trim(std::wstring text)
 {
-	const auto first = text.find_first_not_of(L" \t\r\n");
+	for (auto &c : text)
+		if (c < 32)
+			c = L' ';
+	const auto first = text.find_first_not_of(L' ');
 	if (first == std::wstring::npos)
 		return {};
-	return text.substr(first, text.find_last_not_of(L" \t\r\n") - first + 1);
+	return text.substr(first, text.find_last_not_of(L' ') - first + 1);
 }
 
 // "HH:MM:SS" in local time, of a FILETIME in UTC.
@@ -113,7 +116,7 @@ unsigned long long Now()
 // "H:MM:SS.mmm", the format SaveTranscript() expects.
 std::wstring FormatTime(long long samples)
 {
-	const long long ms = samples * 1000 / SampleRate;
+	const long long ms = std::max(0LL, samples) * 1000 / SampleRate;
 	wchar_t text[32];
 	swprintf_s(text, L"%lld:%02lld:%02lld.%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
 	return text;
@@ -134,6 +137,13 @@ void Log(ggml_log_level level, const char *text, void *)
 // while the folders are added; ggml then gets the modules already loaded.
 bool LoadWhisper(const std::wstring &directory)
 {
+	static std::mutex s_loadMutex;
+	static bool s_loaded = false;
+	static std::wstring s_loadedDirectory;
+	std::lock_guard lock(s_loadMutex);
+	if (s_loaded && _wcsicmp(s_loadedDirectory.c_str(), directory.c_str()) == 0)
+		return true;
+
 	std::vector<DLL_DIRECTORY_COOKIE> cookies;
 	auto add = [&](std::wstring dir) {
 		for (auto sub : {L"\\bin", L"\\bin\\x64"}) {
@@ -149,7 +159,7 @@ bool LoadWhisper(const std::wstring &directory)
 		for (auto p = env; *p; p += wcslen(p) + 1) {
 			const std::wstring entry(p);
 			const auto eq = entry.find(L'=');
-			if (eq != std::wstring::npos && entry.rfind(L"CUDA_PATH", 0) == 0)
+			if (eq != std::wstring::npos && _wcsnicmp(entry.c_str(), L"CUDA_PATH", 9) == 0)
 				add(entry.substr(eq + 1));
 		}
 		FreeEnvironmentStringsW(env);
@@ -157,24 +167,39 @@ bool LoadWhisper(const std::wstring &directory)
 	constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
 	DWORD mode = 0;
 	SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mode); // No dialog for a missing CUDA DLL
-	bool ok = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags) != nullptr;
+	HMODULE whisperModule = LoadLibraryExW((directory + L"\\whisper.dll").c_str(), nullptr, flags);
+	bool ok = whisperModule != nullptr;
+	std::vector<HMODULE> preloaded;
 	WIN32_FIND_DATAW found;
 	HANDLE find = ok ? FindFirstFileW((directory + L"\\ggml-*.dll").c_str(), &found) : INVALID_HANDLE_VALUE;
 	if (find != INVALID_HANDLE_VALUE) {
 		do {
 			const std::wstring name(found.cFileName);
-			if (name != L"ggml-base.dll") // Loaded with whisper.dll
-				LoadLibraryExW((directory + L"\\" + name).c_str(), nullptr, flags); // A failure is skipped.
+			// Skip ggml-base.dll (loaded with whisper.dll) and ggml-cpu-*.dll (ggml selects one variant).
+			if (_wcsicmp(name.c_str(), L"ggml-base.dll") == 0
+					|| _wcsnicmp(name.c_str(), L"ggml-cpu", 8) == 0)
+				continue;
+			if (HMODULE module = LoadLibraryExW((directory + L"\\" + name).c_str(), nullptr, flags))
+				preloaded.push_back(module); // Failure is skipped so missing GPU runtimes fall back to CPU.
 		} while (FindNextFileW(find, &found));
 		FindClose(find);
 	}
-	for (auto cookie : cookies)
-		RemoveDllDirectory(cookie);
 	if (ok) {
 		ggml_backend_load_all_from_path(Narrow(directory).c_str()); // UTF-8
 		ok = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) != nullptr;
 	}
+	// Release temporary preload references; ggml holds its own references to adopted backends.
+	for (HMODULE module : preloaded)
+		FreeLibrary(module);
+	for (auto cookie : cookies)
+		RemoveDllDirectory(cookie);
+	if (!ok && whisperModule)
+		FreeLibrary(whisperModule);
 	SetThreadErrorMode(mode, nullptr);
+	if (ok) {
+		s_loaded = true;
+		s_loadedDirectory = directory;
+	}
 	return ok;
 }
 
@@ -451,6 +476,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 	std::vector<float> window;  // 16 kHz mono, the audio being recognized
 	std::vector<float> boosted; // window after automatic gain
 	long long windowStart = 0;  // Position of window[0] since the session started
+	long long lastCueStart = 0; // Monotonic lower bound for cue start times in this session
 	unsigned long long windowEndTime = 0; // When the last sample of the window arrived
 	unsigned generation = ~0u, epoch = 0;
 
@@ -465,10 +491,12 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			if (m_Generation != generation || m_Epoch != epoch) {
 				// Channel change, reset or clear starts a new session. Pause and
 				// resume only drop the audio not yet recognized.
-				if (m_Generation != generation)
+				if (m_Generation != generation) {
 					windowStart = 0;
-				else
+					lastCueStart = 0;
+				} else {
 					windowStart += static_cast<long long>(window.size());
+				}
 				windowStart += m_Skipped;
 				m_Skipped = 0;
 				generation = m_Generation;
@@ -541,9 +569,16 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			continue;
 		}
 
-		std::vector<Transcript::Cue> cues;
+		struct RawSegment {
+			long long Start, End;
+			unsigned long long Clock;
+			std::wstring Text;
+		};
+		std::vector<RawSegment> segments;
 		long long firstOffset = 0;
 		std::wstring text;
+		const long long windowSamples = static_cast<long long>(window.size());
+		const long long windowEnd = windowStart + windowSamples;
 		const int count = whisper_full_n_segments(ctx);
 		for (int i = 0; i < count; ++i) {
 			if (whisper_full_get_segment_no_speech_prob(ctx, i) > params.no_speech_thold)
@@ -551,31 +586,28 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			auto segment = Trim(Widen(whisper_full_get_segment_text(ctx, i)));
 			if (segment.empty())
 				continue;
-			// Timestamps are in 10 ms units.
-			const long long t0 = windowStart + whisper_full_get_segment_t0(ctx, i) * SampleRate / 100;
-			if (cues.empty())
-				firstOffset = t0 - windowStart;
-			const long long t1 = windowStart + whisper_full_get_segment_t1(ctx, i) * SampleRate / 100;
+			// Timestamps are in 10 ms units. Clamp inside the current window so
+			// out-of-range or negative Whisper timestamps cannot break formatting.
+			const long long offset0 = std::clamp(
+				whisper_full_get_segment_t0(ctx, i) * SampleRate / 100, 0LL, windowSamples);
+			const long long offset1 = std::clamp(
+				whisper_full_get_segment_t1(ctx, i) * SampleRate / 100, offset0, windowSamples);
+			if (segments.empty())
+				firstOffset = offset0;
+			const long long t0 = windowStart + offset0;
+			const long long t1 = windowStart + offset1;
 			// Clock: back from when the end of the window arrived, so that gaps
 			// in the audio before the window do not shift it.
-			const long long end = windowStart + static_cast<long long>(window.size());
-			const auto clock = windowEndTime - static_cast<unsigned long long>(std::max(0LL, end - t0)) * (10000000 / SampleRate);
+			const auto clock = windowEndTime
+				- static_cast<unsigned long long>(std::max(0LL, windowEnd - t0)) * (10000000 / SampleRate);
+			if (!text.empty() && text.back() < 128 && segment.front() < 128)
+				text += L' ';
 			text += segment;
-			// A Whisper segment may end mid-sentence. Translate the whole phrase
-			// with the first start time and the final end time.
-			if (translating && !cues.empty() && !CaptionTiming::SentenceEnd(cues.back().Text)) {
-				auto &previous = cues.back();
-				if (previous.Text.back() < 128 && segment.front() < 128)
-					previous.Text += L' ';
-				previous.Text += segment;
-				previous.End = FormatTime(std::max(t0, t1));
-				continue;
-			}
-			cues.push_back({FormatTime(t0), FormatTime(std::max(t0, t1)), FormatClock(clock), std::move(segment)});
+			segments.push_back({t0, t1, clock, std::move(segment)});
 		}
 
-		if (translating && commit && !limit && !cues.empty()
-				&& !CaptionTiming::SentenceEnd(cues.back().Text) && !quiet(SampleRate * 11 / 10))
+		if (translating && commit && !limit && !segments.empty()
+				&& !CaptionTiming::SentenceEnd(segments.back().Text) && !quiet(SampleRate * 11 / 10))
 			commit = false;
 
 		std::wstring language;
@@ -592,10 +624,34 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 		if (commit) {
 			auto previous = std::move(m_LastSource);
 			m_LastSource.clear();
-			for (auto &cue : cues) {
-				if (CaptionTiming::Replayed(previous, cue.Text, &cue == &cues.front(), firstOffset, KeepSamples))
-					continue;
-				m_LastSource = cue.Text;
+			// Deduplicate the leading overlap segment before merging segments for translation.
+			size_t beginIndex = 0;
+			if (!segments.empty() && CaptionTiming::Replayed(
+					previous, segments.front().Text, true, firstOffset, KeepSamples)) {
+				beginIndex = 1;
+			}
+			std::vector<RawSegment> merged;
+			for (size_t i = beginIndex; i < segments.size(); ++i) {
+				auto &seg = segments[i];
+				m_LastSource = seg.Text;
+				// A Whisper segment may end mid-sentence. Translate the whole phrase
+				// with the first start time and the maximum end time.
+				if (translating && !merged.empty() && !CaptionTiming::SentenceEnd(merged.back().Text)) {
+					auto &prev = merged.back();
+					if (prev.Text.back() < 128 && seg.Text.front() < 128)
+						prev.Text += L' ';
+					prev.Text += seg.Text;
+					prev.End = std::max(prev.End, seg.End);
+				} else {
+					merged.push_back(std::move(seg));
+				}
+			}
+			for (auto &item : merged) {
+				const long long cueStart = std::max(item.Start, lastCueStart);
+				const long long cueEnd = std::max(cueStart, item.End);
+				lastCueStart = cueStart;
+				Transcript::Cue cue{FormatTime(cueStart), FormatTime(cueEnd),
+					FormatClock(item.Clock), std::move(item.Text)};
 				if (m_Translating) { // Under the lock, so that the translation thread is running.
 					m_Pending.push_back({std::move(cue), epoch, language});
 					m_Queued.notify_one();

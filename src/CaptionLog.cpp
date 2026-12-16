@@ -58,7 +58,7 @@ bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
             if (!vtt)
                 content += std::to_wstring(++index) + L"\r\n";
             content += Timestamp(cue.Start, vtt) + L" --> " + Timestamp(cue.End, vtt)
-                + L"\r\n" + (vtt ? EscapeWebVtt(cue.Text) : cue.Text) + L"\r\n\r\n";
+                + L"\r\n" + (vtt ? EscapeWebVtt(cue.Text) : SanitizeSrtText(cue.Text)) + L"\r\n\r\n";
         }
     }
     const int length = static_cast<int>(content.size());
