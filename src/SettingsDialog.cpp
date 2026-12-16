@@ -128,7 +128,7 @@ INT_PTR CALLBACK SettingsProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
             ReadDialog(window, *draft, next);
             const auto* error = TranslationSettingsError(next.Translation, next.Translation.Enabled);
             if (!error && !SaveAppSettings(draft->Path, next))
-                error = L"WhisperCaption-WASAPI.ini を保存できませんでした。";
+                error = L"設定ファイルを保存できませんでした。";
             if (error) {
                 SetDlgItemTextW(window, IDC_TRANSLATION_ERROR, error);
             } else {

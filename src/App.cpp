@@ -24,14 +24,14 @@ enum Control : WORD {
     ChooseApp, DesktopAudio, Source, TranslateCaptions, SettingsOptions
 };
 
-std::filesystem::path ExecutableDirectory()
+std::filesystem::path ExecutablePath()
 {
     std::wstring path(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length == path.size())
-        throw std::runtime_error("Cannot determine the program directory");
+        throw std::runtime_error("Cannot determine the executable path");
     path.resize(length);
-    return std::filesystem::path(path).parent_path();
+    return path;
 }
 
 int Scale(int size)
@@ -129,9 +129,9 @@ HWND App::Add(const wchar_t* type, const wchar_t* text, DWORD style,
 bool App::CreateControls()
 {
     Add(L"STATIC", L"Whisper モデル", 0, 16, 14, 160, 18);
-    const auto directory = ExecutableDirectory();
-    m_settingsPath = directory / L"WhisperCaption-WASAPI.ini";
-    const auto defaultModel = directory / L"ggml-base.bin";
+    m_settingsPath = ExecutablePath();
+    m_settingsPath.replace_extension(L".ini");
+    const auto defaultModel = m_settingsPath.parent_path() / L"ggml-base.bin";
     const std::wstring modelPath = std::filesystem::is_regular_file(defaultModel)
         ? defaultModel.wstring() : std::wstring{};
     m_settings = LoadAppSettings(m_settingsPath, modelPath);
@@ -231,7 +231,7 @@ void App::ApplyMainSettings()
 void App::SaveSettings()
 {
     if (!SaveAppSettings(m_settingsPath, m_settings))
-        SetDlgItemTextW(m_window, Status, L"WhisperCaption-WASAPI.ini を保存できませんでした。");
+        SetDlgItemTextW(m_window, Status, L"設定ファイルを保存できませんでした。");
 }
 
 void App::ToggleTranslation()
@@ -272,7 +272,7 @@ void App::Begin()
         }
     }
     settings.Translation = m_settings.Translation;
-    settings.Directory = ExecutableDirectory().wstring();
+    settings.Directory = m_settingsPath.parent_path().wstring();
     settings.Language = m_settings.Language;
     settings.Gpu = m_settings.Gpu;
     if (!m_settings.Application.empty()) {
