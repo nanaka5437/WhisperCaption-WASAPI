@@ -284,6 +284,19 @@ const wchar_t* TranslationSettingsError(const TranslationSettings& settings, boo
     if (!CleanValue(settings.ServerArgs) || settings.ServerArgs.size() > MaxArgsLength
             || !CleanValue(settings.Server) || !CleanValue(settings.ServerModel))
         return L"起動引数またはサーバーのパスを確認してください。";
+    bool inQuotes = false;
+    size_t backslashes = 0;
+    for (wchar_t c : settings.ServerArgs) {
+        if (c == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (c == L'"' && (backslashes % 2 == 0))
+            inQuotes = !inQuotes;
+        backslashes = 0;
+    }
+    if (inQuotes)
+        return L"起動引数のダブルクォート (\") が閉じられていません。";
     return nullptr;
 }
 

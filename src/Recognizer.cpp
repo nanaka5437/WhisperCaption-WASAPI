@@ -187,8 +187,14 @@ struct AbortState {
 };
 }
 
+Recognizer::~Recognizer()
+{
+	Stop();
+}
+
 void Recognizer::Start(const RecognizerSettings &settings)
 {
+	Stop();
 	{
 		// Under the lock: the settings dialog restarts while audio arrives.
 		std::lock_guard lock(m_Mutex);
@@ -236,10 +242,12 @@ void Recognizer::SetTranslation(const TranslationSettings &settings)
 	} catch (...) {
 		std::lock_guard lock(m_Mutex);
 		m_Translating = false;
+		m_TranslationStatus.clear();
 		while (!m_Pending.empty()) {
 			Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
 			m_Pending.pop_front();
 		}
+		m_Dirty = true;
 	}
 }
 
@@ -294,6 +302,17 @@ void Recognizer::Stop()
 		m_Translator.join();
 	if (m_Worker.joinable())
 		m_Worker.join();
+	std::lock_guard lock(m_Mutex);
+	m_Translating = false;
+	m_TranslatorStop = false;
+	while (!m_Pending.empty()) {
+		Publish(std::move(m_Pending.front().Cue), m_Pending.front().Epoch);
+		m_Pending.pop_front();
+	}
+	if (!m_TranslationStatus.empty()) {
+		m_TranslationStatus.clear();
+		m_Dirty = true;
+	}
 }
 
 void Recognizer::SetPaused(bool paused)

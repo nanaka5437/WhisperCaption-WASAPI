@@ -51,6 +51,7 @@ struct RecognizerSettings {
 // The audio callback never waits for it.
 class Recognizer {
 public:
+	~Recognizer();
 	void Start(const RecognizerSettings &settings);
 	void Reset();
 	void Stop();
