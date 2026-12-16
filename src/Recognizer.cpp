@@ -114,9 +114,8 @@ unsigned long long Now()
 }
 
 // "H:MM:SS.mmm", the format SaveTranscript() expects.
-std::wstring FormatTime(long long samples)
+std::wstring FormatTime(long long ms)
 {
-	const long long ms = std::max(0LL, samples) * 1000 / SampleRate;
 	wchar_t text[32];
 	swprintf_s(text, L"%lld:%02lld:%02lld.%03lld", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
 	return text;
@@ -693,9 +692,10 @@ void Recognizer::Recognize(const RecognizerSettings &settings, whisper_context *
 			}
 			for (auto &item : merged) {
 				const long long cueStart = std::max(item.Start, lastCueStart);
-				const long long cueEnd = std::max(cueStart, item.End);
 				lastCueStart = cueStart;
-				Transcript::Cue cue{FormatTime(cueStart), FormatTime(cueEnd),
+				const auto startMs = cueStart * 1000 / SampleRate;
+				const auto endMs = CaptionTiming::EndMilliseconds(startMs, item.End * 1000 / SampleRate);
+				Transcript::Cue cue{FormatTime(startMs), FormatTime(endMs),
 					FormatClock(item.Clock), std::move(item.Text)};
 				if (m_Translating) { // Under the lock, so that the translation thread is running.
 					m_Pending.push_back({std::move(cue), epoch, language});

@@ -4,6 +4,13 @@
 #include <string_view>
 
 namespace CaptionTiming {
+// Clipping a segment or advancing its start can collapse both timestamps
+// onto the same millisecond. SRT and WebVTT need a positive duration.
+inline long long EndMilliseconds(long long startMs, long long endMs)
+{
+	return endMs > startMs ? endMs : startMs + 1;
+}
+
 // Only the first segment can replay the end of the preceding window.
 inline bool Replayed(std::wstring_view previous, std::wstring_view current,
 		bool first, long long offset, size_t overlap)
