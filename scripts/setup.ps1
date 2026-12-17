@@ -145,7 +145,10 @@ function Select-Backend {
     if ($Backend -ne 'auto') { return $Backend.ToLowerInvariant() }
     $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
     if ($smi) {
-        $driver = (& $smi.Source --query-gpu=driver_version --format=csv,noheader 2>$null | Select-Object -First 1)
+        # Collect all output first: Select-Object -First 1 in the pipeline stops
+        # nvidia-smi early in Windows PowerShell, and $LASTEXITCODE becomes -1.
+        $output = @(& $smi.Source --query-gpu=driver_version --format=csv,noheader 2>$null)
+        $driver = $output | Select-Object -First 1
         if ($LASTEXITCODE -eq 0 -and $driver -match '^(\d+)(?:\.(\d+))?') {
             $major = [int]$Matches[1]
             $minor = if ($Matches[2]) { [int]$Matches[2] } else { 0 }
