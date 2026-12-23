@@ -21,7 +21,7 @@ AMD や Intel の GPU・APU（NVIDIA も可）で使う場合は [Vulkan SDK](ht
 
 日本語専用の Parakeet エンジンを入れる場合は、[speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT）の Windows 用リリース `speech-<版>-windows-x64-vulkan.zip` を展開し、構成時に `-DSPEECH_CPP_DIR=<展開したフォルダー>` を追加します。speech.cpp の DLL は EXE の隣の `speech\` フォルダーに置かれます。speech.cpp は whisper.cpp と同じ名前の `ggml.dll` を持つため、1 つのプロセスではどちらか一方のエンジンだけを使えます。エンジンを切り替えたときはアプリを再起動してください。
 
-テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。`-DWHISPERCAPTION_TEST_SPEECH_MODEL`、`_VAD`、`_WAV`、`_EXPECT` を指定すると、Parakeet で日本語の WAV を認識する `transcribe_speech` も追加されます。
+テストはビルド後に `ctest --test-dir build -C Release --output-on-failure` で実行します（Ninja の場合は `-C Release` を省略します）。構成時に `-DWHISPERCAPTION_TEST_MODEL=<英語または多言語の ggml モデル>` を指定すると、whisper.cpp 付属の `jfk.wav` を 48 kHz の音声として認識に流す結合テスト（`transcribe` と、音声が途切れても直前の発話を確定することを確かめる `transcribe_gap`）も追加されます。`-DWHISPERCAPTION_TEST_SPEECH_MODEL`、`_VAD`、`_WAV`、`_EXPECT` を指定すると、Parakeet で日本語の WAV を認識する `transcribe_speech` も追加されます。さらに `-DWHISPERCAPTION_TEST_SPEECH_GAP=<秒>;<語>` を指定すると、その秒数で音声を途切れさせても直前の語を確定することを確かめるテストも追加されます。
 
 ### リリース
 
@@ -61,7 +61,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1 -Destina
 
 1. `参照…` で音声認識モデルを選択します。Whisper は `.bin`、Parakeet は `.gguf` です。実行ファイルと同じ場所に `ggml-base.bin` があれば自動で入力されます。日本語や自動検出には多言語モデルを使ってください。Parakeet は認識言語の設定によらず日本語を認識します。
 2. 出力デバイスと認識言語を選択し、`開始` を押します。字幕は操作ウィンドウのあるモニターの下部に出ます。字幕ウィンドウ上でのクリックは背後のアプリに届きます。
-3. 出力先を変える場合は停止し、`更新` で一覧を読み直してから再開します。`Windows の既定の出力` は開始時に解決します。
+3. 出力先を変える場合は停止し、`更新` で一覧を読み直してから再開します。`Windows の既定の出力` を選んだ場合は、実行中に Windows の既定が変わると新しい出力に自動で切り替わります。
 
 特定のソフトの音声だけを取り込む場合は、認識を停止してから `ソフトを選択…` を押します。開いているウィンドウや音声セッションの一覧からソフトを選び、認識を開始します。対象は選択したプロセスとその子プロセスです。ブラウザーは同じプロセスツリーに属するタブの音声をまとめて取り込みます。保存したソフトが終了している場合は起動してから開始します。同じ実行ファイルの候補が複数あり、対象を特定できない場合は一覧から選び直してください。`全体に戻す` で出力デバイス単位の字幕に戻せます。ソフト単位の取り込みには [Windows ビルド 20348 以降](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) が必要です。
 
