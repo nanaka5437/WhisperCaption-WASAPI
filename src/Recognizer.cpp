@@ -236,7 +236,7 @@ void Recognizer::SetPaused(bool paused)
 	m_Result.Partial.clear();
 	// No overlap with the audio after the pause, so nothing repeats. Clearing it
 	// also hides the caption while paused.
-	m_Result.Last.clear();
+	m_Result.Captions.clear();
 	// Keep a loading or error message.
 	if (m_Running)
 		m_Result.Status = ActiveStatus();
@@ -292,6 +292,7 @@ bool Recognizer::Poll(Transcript &result, std::vector<Transcript::Cue> &added)
 	if (!m_Dirty)
 		return false;
 	result = m_Result;
+	m_Result.Captions.clear();
 	added.clear();
 	added.swap(m_Published);
 	if (m_Running && !m_Paused)
@@ -303,10 +304,8 @@ bool Recognizer::Poll(Transcript &result, std::vector<Transcript::Cue> &added)
 // Called under m_Mutex. Pending translations may finish during a pause.
 void Recognizer::Publish(Transcript::Cue cue, unsigned epoch)
 {
-	if (epoch == m_Epoch && !m_Paused) {
-		m_Result.Last = cue.Text;
-		++m_Result.Revision;
-	}
+	if (epoch == m_Epoch && !m_Paused)
+		m_Result.Captions.push_back(cue.Text);
 	m_Published.push_back(std::move(cue));
 	m_Dirty = true;
 }

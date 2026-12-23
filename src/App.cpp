@@ -12,6 +12,7 @@
 #include <vector>
 #include "AppPicker.h"
 #include "CaptionLog.h"
+#include "CaptionTiming.h"
 #include "Loopback.h"
 #include "PickerResource.h"
 #include "Recognizer.h"
@@ -23,6 +24,7 @@ constexpr wchar_t OverlayClass[] = L"WhisperCaptionWASAPI.Overlay";
 constexpr COLORREF Transparent = RGB(255, 0, 255);
 constexpr UINT_PTR CaptionTimer = 1;
 constexpr ULONGLONG CaptionTimeout = 4500;
+constexpr int CaptionMinimum = 1800; // How long a caption stays when more are waiting
 constexpr UINT TextFormat = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
 enum Control : WORD {
     Model = 101, Browse, Output, Refresh, Language, Gpu, StartStop, Status,
@@ -154,6 +156,7 @@ private:
     std::deque<size_t> m_displayedLengths;
     std::wstring m_statusText;
     void SetCaption(std::wstring caption);
+    void ResetCaption();
     void PlaceOverlay();
     void PaintOverlay();
 
@@ -177,7 +180,9 @@ private:
     const bool m_processLoopback = SupportsProcessLoopback();
     ULONGLONG m_lastExpires = 0;
     ULONGLONG m_partialExpires = 0;
-    unsigned long long m_revision = 0;
+    std::vector<std::wstring> m_captions; // For the overlay, those not shown yet from m_display.Next
+    CaptionTiming::Display m_display;
+    std::wstring m_shown;                 // The committed caption on the overlay until m_lastExpires
 };
 
 bool App::Open()
@@ -378,9 +383,7 @@ void App::SetTranslationEnabled(bool enabled, HWND owner)
     m_settings.Translation.Enabled = enabled;
     if (m_running) {
         m_recognizer.SetTranslation(m_settings.ResolvedTranslation(m_settingsPath.parent_path()));
-        m_lastExpires = 0;
-        m_partialExpires = 0;
-        SetCaption({});
+        ResetCaption();
     }
     SaveSettings();
 }
@@ -542,10 +545,7 @@ void App::ClearLog()
     m_deferredLogCues.clear();
     m_displayedLengths.clear();
     m_transcript = {};
-    m_revision = 0;
-    m_lastExpires = 0;
-    m_partialExpires = 0;
-    SetCaption({});
+    ResetCaption();
     if (m_log)
         SetDlgItemTextW(m_log, IDC_LOG_HISTORY, L"");
     UpdateLog();
@@ -652,9 +652,7 @@ INT_PTR CALLBACK App::LogProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
                 if (app->m_running) {
                     app->m_paused = !app->m_paused;
                     app->m_recognizer.SetPaused(app->m_paused);
-                    app->m_lastExpires = 0;
-                    app->m_partialExpires = 0;
-                    app->SetCaption({});
+                    app->ResetCaption();
                     app->UpdateLog();
                 }
                 return TRUE;
@@ -723,10 +721,7 @@ void App::Tick()
         if (captureStatus == S_OK)
             SetStatus(m_transcript.Status);
         UpdateLog();
-        if (m_revision != m_transcript.Revision) {
-            m_revision = m_transcript.Revision;
-            m_lastExpires = m_transcript.Last.empty() ? 0 : now + CaptionTimeout;
-        }
+        m_captions.insert(m_captions.end(), m_transcript.Captions.begin(), m_transcript.Captions.end());
         if (!m_settings.Translation.Enabled) {
             if (m_transcript.Partial.empty())
                 m_partialExpires = 0;
@@ -738,15 +733,37 @@ void App::Tick()
     } else if (captureStatus == S_OK && !m_transcript.Status.empty()) {
         SetStatus(m_transcript.Status);
     }
+    // Captions committed together are shown one after another, unless they were
+    // on the overlay as partial text before.
+    const bool seen = !m_settings.Translation.Enabled && !previousPartial.empty();
+    if (m_display.Advance(m_captions.size(), now, seen ? 0 : CaptionMinimum)) {
+        m_shown = m_captions[m_display.Next - 1];
+        m_lastExpires = now + CaptionTimeout;
+        if (m_display.Next == m_captions.size()) {
+            m_captions.clear();
+            m_display.Next = 0;
+        }
+    }
     if (!m_showOverlay || m_paused) {
         SetCaption({});
     } else if (!m_settings.Translation.Enabled && !m_transcript.Partial.empty() && now < m_partialExpires) {
         SetCaption(m_transcript.Partial);
-    } else if (!m_transcript.Last.empty() && now < m_lastExpires) {
-        SetCaption(m_transcript.Last);
+    } else if (now < m_lastExpires) {
+        SetCaption(m_shown);
     } else {
         SetCaption({});
     }
+}
+
+// Hides the caption and drops those still to be shown.
+void App::ResetCaption()
+{
+    m_captions.clear();
+    m_display = {};
+    m_shown.clear();
+    m_lastExpires = 0;
+    m_partialExpires = 0;
+    SetCaption({});
 }
 
 void App::SetCaption(std::wstring caption)

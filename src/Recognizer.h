@@ -15,8 +15,8 @@ struct Transcript {
 		// Clock: "HH:MM:SS", the local time when it was heard, for the history.
 		std::wstring Start, End, Clock, Text;
 	};
-	std::wstring Last, Partial, Status;
-	unsigned long long Revision = 0;
+	std::wstring Partial, Status;
+	std::vector<std::wstring> Captions; // Committed since the last Poll(), for the overlay
 	bool Failed = false;
 };
 
