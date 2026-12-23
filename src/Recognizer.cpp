@@ -379,6 +379,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 	std::vector<float> audio;       // 16 kHz mono
 	long long position = 0;         // Position after the last sample since the session started
 	long long lastCueStart = 0;     // Monotonic lower bound for cue start times in this session
+	size_t droppedRemainder = 0;    // Remainder of 48 kHz dropped frames modulo 3
 	unsigned long long endTime = 0; // When the last sample arrived
 	unsigned generation = ~0u, epoch = 0;
 
@@ -398,6 +399,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 				if (m_Generation != generation) {
 					position = 0;
 					lastCueStart = 0;
+					droppedRemainder = 0;
 				}
 				position += m_Skipped;
 				m_Skipped = 0;
@@ -410,7 +412,9 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 			if (m_Buffer.Dropped() || m_Buffer.Discontinuous()) {
 				// A gap breaks both the filter history and the recognition window.
 				// After a discontinuity the audio before it was already committed.
-				position += m_Buffer.Dropped() / 3;
+				const size_t totalDropped = droppedRemainder + m_Buffer.Dropped();
+				position += static_cast<long long>(totalDropped / 3);
+				droppedRemainder = totalDropped % 3;
 				engine.Restart(position);
 				filter = Decimator();
 				m_Result.Partial.clear();
@@ -435,7 +439,7 @@ void Recognizer::Recognize(const RecognizerSettings &settings, Engine &engine)
 
 		std::lock_guard lock(m_Mutex);
 		if (output.Kind == Engine::Output::Silence) {
-			if (generation == m_Generation && !m_Result.Partial.empty()) {
+			if (!m_Stop && generation == m_Generation && epoch == m_Epoch && !m_Result.Partial.empty()) {
 				m_Result.Partial.clear();
 				m_Dirty = true;
 			}
