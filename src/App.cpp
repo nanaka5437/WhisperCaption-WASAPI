@@ -940,7 +940,8 @@ LRESULT CALLBACK App::OverlayProc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     }
     if (msg == WM_PAINT) {
         auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-        app->PaintOverlay();
+        if (app)
+            app->PaintOverlay();
         return 0;
     }
     return DefWindowProcW(window, msg, wp, lp);

@@ -22,7 +22,7 @@ void AddApp(std::vector<AudioApp>& apps, DWORD pid, std::wstring title = {})
     if (seen != apps.end())
         return;
 
-    std::array<wchar_t, 32768> path;
+    std::wstring path(32768, L'\0');
     DWORD length = static_cast<DWORD>(path.size());
     const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
     if (!process)
@@ -155,11 +155,13 @@ struct Picker {
             if (app.Process.Id == keep.Id && CompareFileTime(&app.Process.Created, &keep.Created) == 0)
                 selected = i;
         }
-        if (oldFont)
+        const int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+        const int padding = MulDiv(12, dpi > 0 ? dpi : 96, 96);
+        if (oldFont && oldFont != HGDI_ERROR)
             SelectObject(dc, oldFont);
         if (dc)
             ReleaseDC(list, dc);
-        SendMessageW(list, LB_SETHORIZONTALEXTENT, extent + 12, 0);
+        SendMessageW(list, LB_SETHORIZONTALEXTENT, extent + padding, 0);
         if (selected != NoSelection)
             SendMessageW(list, LB_SETCURSEL, selected, 0);
         SetDlgItemTextW(dialog, IDC_AUDIO_APP_COUNT, (std::to_wstring(Apps.size()) + L" 件").c_str());
