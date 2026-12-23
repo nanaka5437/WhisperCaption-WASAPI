@@ -40,6 +40,8 @@ constexpr std::array<short, SilenceFrames * Channels> Silence{};
 bool IsRecoverableError(HRESULT hr)
 {
     return hr == AUDCLNT_E_DEVICE_INVALIDATED
+        || hr == AUDCLNT_E_RESOURCES_INVALIDATED // The stream was suspended
+        || hr == AUDCLNT_E_DEVICE_IN_USE         // Another app has the device in exclusive mode
         || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
         || hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED
         || hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
