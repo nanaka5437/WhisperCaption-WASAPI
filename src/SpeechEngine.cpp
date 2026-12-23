@@ -80,12 +80,18 @@ public:
 		// Without speech.dll, calling it would raise the delay-load exception.
 		if (!m_Loaded)
 			return;
-		speech_detection_free(m_Detection);
-		speech_detection_free(m_StrictDetection);
-		speech_request_free(m_Regions);
-		speech_request_free(m_Strict);
-		speech_model_free(m_Vad);
-		speech_model_free(m_Model);
+		if (m_Detection)
+			speech_detection_free(m_Detection);
+		if (m_StrictDetection)
+			speech_detection_free(m_StrictDetection);
+		if (m_Regions)
+			speech_request_free(m_Regions);
+		if (m_Strict)
+			speech_request_free(m_Strict);
+		if (m_Vad)
+			speech_model_free(m_Vad);
+		if (m_Model)
+			speech_model_free(m_Model);
 	}
 
 	bool Load(const RecognizerSettings &settings, const std::function<void(const std::wstring &)> &status) override
@@ -101,11 +107,11 @@ public:
 			status(L"speech.dll を読み込めません: " + directory + L"\\speech.dll");
 			return false;
 		}
-		m_Loaded = true;
 		if (speech_api_version_major() != ApiMajor) {
 			status(L"speech.dll の版が合いません: " + Widen(speech_version()));
 			return false;
 		}
+		m_Loaded = true;
 		for (auto path : {&settings.Model, &settings.VadModel}) {
 			if (GetFileAttributesW(path->c_str()) == INVALID_FILE_ATTRIBUTES) {
 				status(L"モデルがありません: " + *path);
@@ -143,8 +149,9 @@ public:
 		if (speech_model_get_info(m_Model, &info) == SPEECH_OK) {
 			const char *device = speech_model_info_device(info);
 			for (size_t i = 0; device && i < speech_device_count(); ++i) {
+				const char *name = speech_device_name(i);
 				speech_device_kind kind;
-				if (!_stricmp(speech_device_name(i), device) && speech_device_get_kind(i, &kind) == SPEECH_OK)
+				if (name && !_stricmp(name, device) && speech_device_get_kind(i, &kind) == SPEECH_OK)
 					m_Gpu = kind != SPEECH_DEVICE_CPU;
 			}
 			// A Parakeet model recognizes one language and does not say which it heard.
@@ -155,7 +162,7 @@ public:
 
 		// The detection's options, as speech.cpp's own --vad sets them (OpenAI's
 		// server_vad), and LengthMs for the longest region.
-		speech_option timestamps, threshold, pad, silence, longest;
+		speech_option timestamps{}, threshold{}, pad{}, silence{}, longest{};
 		ok = speech_option_from_name("timestamps", &timestamps) == SPEECH_OK
 			&& speech_option_from_name("threshold", &threshold) == SPEECH_OK
 			&& speech_option_from_name("speech_pad_ms", &pad) == SPEECH_OK
@@ -191,7 +198,7 @@ public:
 	Output Process(const float *audio, size_t count, const Context &context) override
 	{
 		Output output;
-		if (!m_Detection)
+		if (!m_Detection || !m_StrictDetection)
 			return output;
 		m_Audio.insert(m_Audio.end(), audio, audio + count);
 		if (speech_detection_push(m_Detection, audio, count) != SPEECH_OK
@@ -253,8 +260,16 @@ private:
 		m_Audio.clear();
 		m_Speech.clear();
 		m_Next = m_NextStrict = 0;
-		return speech_detection_start(m_Regions, SampleRate, &m_Detection) == SPEECH_OK
-			&& speech_detection_start(m_Strict, SampleRate, &m_StrictDetection) == SPEECH_OK;
+		if (speech_detection_start(m_Regions, SampleRate, &m_Detection) != SPEECH_OK
+				|| speech_detection_start(m_Strict, SampleRate, &m_StrictDetection) != SPEECH_OK) {
+			if (m_Detection)
+				speech_detection_free(m_Detection);
+			if (m_StrictDetection)
+				speech_detection_free(m_StrictDetection);
+			m_Detection = m_StrictDetection = nullptr;
+			return false;
+		}
+		return true;
 	}
 
 	// The samples from first to last that the second detection finds speech in,
@@ -316,8 +331,12 @@ private:
 				const char *text = nullptr;
 				if (speech_result_segment(recognized, i, &start, &end, &text) != SPEECH_OK || !text)
 					continue;
-				if (auto sentence = Trim(Widen(text)); Wordy(sentence))
-					cues.push_back({first + Samples(start), first + std::max(Samples(start), Samples(end)), std::move(sentence)});
+				if (auto sentence = Trim(Widen(text)); Wordy(sentence)) {
+					const long long duration = last - first;
+					const long long offset0 = std::clamp(Samples(start), 0LL, duration);
+					const long long offset1 = std::clamp(Samples(end), offset0, duration);
+					cues.push_back({first + offset0, first + offset1, std::move(sentence)});
+				}
 			}
 			// No times: the whole region is one caption.
 			if (!segments) {
