@@ -518,8 +518,10 @@ HRESULT Capture(const std::wstring& id, AudioProcess target, Recognizer& recogni
                     hr = capture->GetNextPacketSize(&frames);
                     if (SUCCEEDED(hr) && frames)
                         hr = Drain(*capture.Get(), converter, recognizer, stop, receivedPacket);
-                    else if (SUCCEEDED(hr))
+                    else if (SUCCEEDED(hr)) {
+                        converter.Reset();
                         recognizer.Push(Silence.data(), SilenceFrames, Channels);
+                    }
                 } else {
                     hr = HRESULT_FROM_WIN32(GetLastError());
                 }

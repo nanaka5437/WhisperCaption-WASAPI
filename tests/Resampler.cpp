@@ -22,4 +22,10 @@ int main()
     for (const auto& sample : edge)
         stream.Push({&sample, 1}, 24000, [&](float v) { out.push_back(v); });
     assert((out == std::vector<float>{1, 0.5f, 0}));
+
+    // Zero source rate must not hang and must emit nothing.
+    std::vector<float> zeroOut;
+    Resampler48k zeroResampler;
+    zeroResampler.Push(edge, 0, [&](float v) { zeroOut.push_back(v); });
+    assert(zeroOut.empty());
 }

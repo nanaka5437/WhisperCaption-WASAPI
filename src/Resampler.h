@@ -13,6 +13,8 @@ public:
     template<class Emit>
     void Push(std::span<const float> samples, std::uint32_t sourceRate, Emit emit)
     {
+        if (sourceRate == 0)
+            return;
         for (float current : samples) {
             // Wait for the right endpoint even if it is in the next packet.
             while (next <= Rate) {
