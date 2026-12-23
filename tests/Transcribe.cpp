@@ -87,7 +87,7 @@ long long ParseTimestampMs(const std::wstring &timestamp)
 {
 	unsigned long long hours = 0;
 	unsigned minutes = 0, seconds = 0, millis = 0;
-	if (std::swscanf(timestamp.c_str(), L"%llu:%u:%u.%u", &hours, &minutes, &seconds, &millis) != 4)
+	if (swscanf_s(timestamp.c_str(), L"%llu:%u:%u.%u", &hours, &minutes, &seconds, &millis) != 4)
 		return -1;
 	return static_cast<long long>(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
 }
