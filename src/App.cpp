@@ -155,6 +155,7 @@ private:
     std::wstring m_statusText;
     void SetCaption(std::wstring caption);
     void PlaceOverlay();
+    int CaptionHeight(int width) const;
     void PaintOverlay();
 
     HINSTANCE m_instance;
@@ -764,6 +765,20 @@ void App::SetCaption(std::wstring caption)
     }
 }
 
+// The height that PaintOverlay() needs for the whole caption.
+int App::CaptionHeight(int width) const
+{
+    HDC dc = GetDC(m_overlay);
+    if (!dc)
+        return 0;
+    const auto oldFont = SelectObject(dc, m_captionFont);
+    RECT text{Scale(14), 0, width - Scale(14), 0};
+    DrawTextW(dc, m_caption.c_str(), -1, &text, TextFormat | DT_CALCRECT);
+    SelectObject(dc, oldFont);
+    ReleaseDC(m_overlay, dc);
+    return text.bottom + Scale(10) * 2;
+}
+
 void App::PlaceOverlay()
 {
     MONITORINFO monitor{};
@@ -780,7 +795,10 @@ void App::PlaceOverlay()
         return;
     const auto& area = monitor.rcWork;
     const int width = std::min<int>(Scale(980), (area.right - area.left) * 9 / 10);
-    const int height = Scale(m_settings.Translation.Enabled && m_settings.Translation.Both ? 216 : 152);
+    // Taller for a long caption, whose last lines would be cut off.
+    const int height = std::min<int>(std::max(CaptionHeight(width),
+        Scale(m_settings.Translation.Enabled && m_settings.Translation.Both ? 216 : 152)),
+        area.bottom - area.top - 2 * Scale(36));
     SetWindowPos(m_overlay, HWND_TOPMOST, area.left + (area.right - area.left - width) / 2,
         area.bottom - height - Scale(36), width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
