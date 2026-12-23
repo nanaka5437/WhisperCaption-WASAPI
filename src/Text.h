@@ -6,6 +6,8 @@
 // UTF-8, as whisper.cpp takes and gives text, and UTF-16.
 inline std::wstring Widen(const char *utf8)
 {
+	if (!utf8)
+		return {};
 	const int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
 	if (length <= 1)
 		return {};

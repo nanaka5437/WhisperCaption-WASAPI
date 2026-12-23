@@ -7,6 +7,13 @@ namespace {
 // The names of TranslationFormat in the ini, in its order.
 constexpr const wchar_t* FormatNames[] = {L"generic", L"translategemma", L"plamo"};
 
+std::wstring TrimWhitespace(std::wstring value)
+{
+    const auto start = value.find_first_not_of(L" \t");
+    return start == value.npos ? std::wstring{}
+        : value.substr(start, value.find_last_not_of(L" \t") - start + 1);
+}
+
 std::wstring ReadText(const std::filesystem::path& path, const wchar_t* section,
     const wchar_t* key, const std::wstring& fallback = {})
 {
@@ -26,11 +33,7 @@ TranslationSettings ReadTranslation(const std::filesystem::path& path)
     auto text = [&](const wchar_t* key, const std::wstring& fallback = {}) {
         return ReadText(path, L"Translation", key, fallback);
     };
-    auto trim = [](std::wstring value) {
-        const auto start = value.find_first_not_of(L" \t");
-        return start == value.npos ? std::wstring{}
-            : value.substr(start, value.find_last_not_of(L" \t") - start + 1);
-    };
+    auto trim = TrimWhitespace;
     settings.Enabled = number(L"Enabled") != 0;
     settings.Both = number(L"ShowOriginal") != 0;
     // TranslateGemma=1 of earlier versions, unless TranslationFormat is there.
@@ -97,16 +100,17 @@ AppSettings LoadAppSettings(const std::filesystem::path& path, const std::wstrin
         settings.Translation = ReadTranslation(path.parent_path() / L"translation.ini");
         return settings;
     }
-    const auto theme = ReadText(path, L"Appearance", L"Theme");
-    settings.Theme = theme == L"dark" ? AppTheme::Dark :
-        theme == L"light" ? AppTheme::Light : AppTheme::System;
+    const auto theme = TrimWhitespace(ReadText(path, L"Appearance", L"Theme"));
+    settings.Theme = !_wcsicmp(theme.c_str(), L"dark") ? AppTheme::Dark :
+        !_wcsicmp(theme.c_str(), L"light") ? AppTheme::Light : AppTheme::System;
     settings.LogTopmost = GetPrivateProfileIntW(L"Appearance", L"LogTopmost", 0, path.c_str()) != 0;
     settings.Model = ReadText(path, L"Recognition", L"Model", defaultModel);
     settings.VadModel = ReadText(path, L"Recognition", L"VadModel", DefaultVadModel);
     if (settings.VadModel.empty())
         settings.VadModel = DefaultVadModel;
-    const auto language = ReadText(path, L"Recognition", L"Language", L"ja");
-    settings.Language = language == L"en" ? "en" : language == L"auto" ? "auto" : "ja";
+    const auto language = TrimWhitespace(ReadText(path, L"Recognition", L"Language", L"ja"));
+    settings.Language = !_wcsicmp(language.c_str(), L"en") ? "en" :
+        !_wcsicmp(language.c_str(), L"auto") ? "auto" : "ja";
     settings.Gpu = GetPrivateProfileIntW(L"Recognition", L"Gpu", 1, path.c_str()) != 0;
     settings.Output = ReadText(path, L"Audio", L"OutputDevice");
     settings.Application = ReadText(path, L"Audio", L"Application");

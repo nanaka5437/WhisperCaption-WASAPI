@@ -57,23 +57,27 @@ bool HasInvalidPathChars(const std::wstring& value)
 std::wstring RelativeIfUnderBase(const std::filesystem::path& selected,
     const std::filesystem::path& baseDirectory)
 {
-    std::error_code error;
-    const auto normSelected = std::filesystem::weakly_canonical(selected, error);
-    const auto normBase = std::filesystem::weakly_canonical(baseDirectory, error);
-    const auto& sel = error ? selected.lexically_normal() : normSelected;
-    const auto& base = error ? baseDirectory.lexically_normal() : normBase;
+    std::error_code selError;
+    std::error_code baseError;
+    const auto normSelected = std::filesystem::weakly_canonical(selected, selError);
+    const auto normBase = std::filesystem::weakly_canonical(baseDirectory, baseError);
+    const auto& sel = selError ? selected.lexically_normal() : normSelected;
+    const auto& base = baseError ? baseDirectory.lexically_normal() : normBase;
 
     auto selIt = sel.begin();
     auto baseIt = base.begin();
-    for (; baseIt != base.end(); ++baseIt, ++selIt) {
+    for (; baseIt != base.end(); ++baseIt) {
         if (baseIt->empty() || *baseIt == L".")
             continue;
+        while (selIt != sel.end() && (selIt->empty() || *selIt == L"."))
+            ++selIt;
         if (selIt == sel.end())
             return selected.wstring();
         const auto a = selIt->wstring();
         const auto b = baseIt->wstring();
         if (CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) != CSTR_EQUAL)
             return selected.wstring();
+        ++selIt;
     }
     std::filesystem::path relative;
     for (; selIt != sel.end(); ++selIt)

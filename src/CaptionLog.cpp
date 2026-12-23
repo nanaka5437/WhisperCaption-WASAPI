@@ -3,6 +3,7 @@
 #include "WebVtt.h"
 #include <commdlg.h>
 #include <algorithm>
+#include <cwchar>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -48,19 +49,41 @@ bool WriteAllBytes(HANDLE file, const char* data, size_t size)
     return true;
 }
 
+std::wstring ExtendedWin32Path(const std::filesystem::path& path)
+{
+    const std::wstring raw = path.wstring();
+    if (raw.size() < MAX_PATH - 32 || raw.rfind(L"\\\\?\\", 0) == 0)
+        return raw;
+    DWORD needed = GetFullPathNameW(raw.c_str(), 0, nullptr, nullptr);
+    if (needed == 0)
+        return raw;
+    std::wstring full(needed, L'\0');
+    DWORD written = GetFullPathNameW(raw.c_str(), needed, full.data(), nullptr);
+    if (written == 0 || written >= needed)
+        return raw;
+    full.resize(written);
+    if (full.rfind(L"\\\\?\\", 0) == 0)
+        return full;
+    if (full.rfind(L"\\\\", 0) == 0)
+        return L"\\\\?\\UNC\\" + full.substr(2);
+    return L"\\\\?\\" + full;
+}
+
 bool WriteFileAtomically(const std::filesystem::path& target, const std::string& bytes)
 {
     const auto parent = target.has_parent_path() ? target.parent_path() : std::filesystem::path(L".");
     const auto base = target.filename().wstring();
     const DWORD pid = GetCurrentProcessId();
     const ULONGLONG tick = GetTickCount64();
+    const std::wstring targetWinPath = ExtendedWin32Path(target);
 
     HANDLE handle = INVALID_HANDLE_VALUE;
-    std::filesystem::path tempPath;
+    std::wstring tempWinPath;
     for (unsigned attempt = 0; attempt < 64; ++attempt) {
-        tempPath = parent / (base + L".tmp." + std::to_wstring(pid) + L"."
+        const auto tempPath = parent / (base + L".tmp." + std::to_wstring(pid) + L"."
             + std::to_wstring(tick) + L"." + std::to_wstring(attempt));
-        handle = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
+        tempWinPath = ExtendedWin32Path(tempPath);
+        handle = CreateFileW(tempWinPath.c_str(), GENERIC_WRITE, 0, nullptr,
             CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
         if (handle != INVALID_HANDLE_VALUE)
             break;
@@ -73,12 +96,12 @@ bool WriteFileAtomically(const std::filesystem::path& target, const std::string&
     const bool ok = WriteAllBytes(handle, bytes.data(), bytes.size()) && FlushFileBuffers(handle);
     CloseHandle(handle);
     if (!ok) {
-        DeleteFileW(tempPath.c_str());
+        DeleteFileW(tempWinPath.c_str());
         return false;
     }
-    if (!MoveFileExW(tempPath.c_str(), target.c_str(),
+    if (!MoveFileExW(tempWinPath.c_str(), targetWinPath.c_str(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tempPath.c_str());
+        DeleteFileW(tempWinPath.c_str());
         return false;
     }
     return true;
@@ -106,11 +129,23 @@ bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
     if (!GetSaveFileNameW(&dialog))
         return CommDlgExtendedError() == 0;
 
+    const std::filesystem::path targetPath(file.c_str());
+    const std::wstring ext = targetPath.extension().wstring();
+    enum class ExportFormat { Txt, Srt, Vtt };
+    ExportFormat format = dialog.nFilterIndex == 2 ? ExportFormat::Srt
+        : dialog.nFilterIndex == 3 ? ExportFormat::Vtt : ExportFormat::Txt;
+    if (!_wcsicmp(ext.c_str(), L".txt"))
+        format = ExportFormat::Txt;
+    else if (!_wcsicmp(ext.c_str(), L".srt"))
+        format = ExportFormat::Srt;
+    else if (!_wcsicmp(ext.c_str(), L".vtt"))
+        format = ExportFormat::Vtt;
+
     std::wstring content;
-    if (dialog.nFilterIndex == 1) {
+    if (format == ExportFormat::Txt) {
         content = HistoryLines(cues);
     } else {
-        const bool vtt = dialog.nFilterIndex == 3;
+        const bool vtt = format == ExportFormat::Vtt;
         if (vtt)
             content = L"WEBVTT\r\n\r\n";
         size_t index = 0;
@@ -122,6 +157,9 @@ bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
         }
     }
     std::string bytes;
+    const bool addBom = format != ExportFormat::Vtt;
+    if (addBom)
+        bytes.assign("\xEF\xBB\xBF", 3);
     if (!content.empty()) {
         if (content.size() > static_cast<size_t>((std::numeric_limits<int>::max)()))
             return false;
@@ -130,12 +168,13 @@ bool SaveTranscript(HWND owner, const std::vector<Transcript::Cue> cues)
             nullptr, 0, nullptr, nullptr);
         if (utf8Length <= 0)
             return false;
-        bytes.resize(static_cast<size_t>(utf8Length));
+        const size_t offset = bytes.size();
+        bytes.resize(offset + static_cast<size_t>(utf8Length));
         if (WideCharToMultiByte(CP_UTF8, 0, content.data(), length,
-                bytes.data(), utf8Length, nullptr, nullptr) <= 0)
+                bytes.data() + offset, utf8Length, nullptr, nullptr) <= 0)
             return false;
     }
-    return WriteFileAtomically(std::filesystem::path(file.c_str()), bytes);
+    return WriteFileAtomically(targetPath, bytes);
 }
 
 
