@@ -21,6 +21,7 @@ namespace {
 constexpr wchar_t Name[] = L"WhisperCaption WASAPI";
 constexpr wchar_t OverlayClass[] = L"WhisperCaptionWASAPI.Overlay";
 constexpr COLORREF Transparent = RGB(255, 0, 255);
+constexpr ULONGLONG NoticeTimeout = 5000;
 constexpr UINT_PTR CaptionTimer = 1;
 constexpr ULONGLONG CaptionTimeout = 4500;
 constexpr UINT TextFormat = DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL;
@@ -174,6 +175,7 @@ private:
     // The capture has been connected once in this run, and is now reopening the device.
     bool m_captureConnected = false;
     bool m_reconnecting = false;
+    ULONGLONG m_noticeExpires = 0; // Until then Tick() leaves the status alone
     const bool m_processLoopback = SupportsProcessLoopback();
     ULONGLONG m_lastExpires = 0;
     ULONGLONG m_partialExpires = 0;
@@ -353,8 +355,10 @@ void App::SetStatus(const std::wstring& text)
 
 void App::SaveSettings()
 {
-    if (!SaveAppSettings(m_settingsPath, m_settings))
+    if (!SaveAppSettings(m_settingsPath, m_settings)) {
         SetStatus(L"設定ファイルを保存できませんでした。");
+        m_noticeExpires = GetTickCount64() + NoticeTimeout;
+    }
 }
 
 void App::SetTranslationEnabled(bool enabled, HWND owner)
@@ -720,7 +724,7 @@ void App::Tick()
             End(m_transcript.Status.c_str());
             return;
         }
-        if (captureStatus == S_OK)
+        if (captureStatus == S_OK && now >= m_noticeExpires)
             SetStatus(m_transcript.Status);
         UpdateLog();
         if (m_revision != m_transcript.Revision) {
@@ -735,7 +739,7 @@ void App::Tick()
         } else {
             m_partialExpires = 0;
         }
-    } else if (captureStatus == S_OK && !m_transcript.Status.empty()) {
+    } else if (captureStatus == S_OK && now >= m_noticeExpires && !m_transcript.Status.empty()) {
         SetStatus(m_transcript.Status);
     }
     if (!m_showOverlay || m_paused) {
