@@ -6,6 +6,7 @@ $server = Join-Path $folder 'llama.cpp'
 $fixture = Join-Path $root 'fixture'
 $ini = Join-Path $folder '字幕.TV.ini'
 $setup = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\scripts\setup.ps1') -Raw
+$downloader = [regex]::Match($setup, '(?s)function Get-Verified.*?\r?\n}').Value
 $setup = $setup -replace '(?s)function Get-Verified.*?\r?\n}', @'
 function Get-Verified($Url, $Path, $Hash) {
     $script:downloadCalls.Add($Path) | Out-Null
@@ -140,6 +141,43 @@ TargetLanguage="en"
     & $run -Destination $legacyFolder -Build $root -Backend 'cpu' -Model 'small' -Translation
     $migratedIni = Get-Content -LiteralPath (Join-Path $legacyFolder 'WhisperCaption-WASAPI.ini') -Raw
     if (!$migratedIni.Contains('Port="19090"') -or !$migratedIni.Contains('TargetLanguage="en"')) { throw 'Legacy translation.ini was not migrated' }
+
+    # The real downloader with a fake curl.exe: a lost connection keeps the .part,
+    # and only a server that cannot resume starts over.
+    & {
+        . ([scriptblock]::Create($downloader))
+        function Test-Hash([string]$Path, [string]$Hash) {
+            (Test-Path -LiteralPath $Path) -and (Get-Content -LiteralPath $Path -Raw) -eq $Hash
+        }
+        function Start-Sleep { }
+        function curl.exe {
+            $part = $args[[array]::IndexOf($args, '-o') + 1]
+            $had = if (Test-Path -LiteralPath $part) { Get-Content -LiteralPath $part -Raw } else { '' }
+            $step = $script:curlSteps.Dequeue()
+            if ($step.Data) { [IO.File]::WriteAllText($part, $had + $step.Data) }
+            $global:LASTEXITCODE = $step.Exit
+            $step.Http
+        }
+        $target = Join-Path $root 'download.bin'
+        $script:curlSteps = [System.Collections.Generic.Queue[object]]::new()
+        $script:curlSteps.Enqueue(@{ Data = 'AB'; Exit = 18; Http = '200' })
+        $script:curlSteps.Enqueue(@{ Data = 'CD'; Exit = 0; Http = '206' })
+        Get-Verified 'x' $target 'ABCD'
+        if ((Get-Content -LiteralPath $target -Raw) -ne 'ABCD') { throw 'Download was not resumed' }
+        Remove-Item -LiteralPath $target
+
+        [IO.File]::WriteAllText("$target.part", 'stale')
+        $script:curlSteps.Enqueue(@{ Exit = 22; Http = '416' })
+        $script:curlSteps.Enqueue(@{ Data = 'ABCD'; Exit = 0; Http = '200' })
+        Get-Verified 'x' $target 'ABCD'
+        Remove-Item -LiteralPath $target
+
+        [IO.File]::WriteAllText("$target.part", 'AB')
+        $script:curlSteps.Enqueue(@{ Exit = 22; Http = '503' })
+        try { Get-Verified 'x' $target 'ABCD'; $failed = $false } catch { $failed = $true }
+        if (-not $failed -or (Get-Content -LiteralPath "$target.part" -Raw) -ne 'AB') { throw 'Partial download was not kept' }
+        Remove-Item -LiteralPath "$target.part"
+    }
 
     Write-Host 'PASS'
 } finally {

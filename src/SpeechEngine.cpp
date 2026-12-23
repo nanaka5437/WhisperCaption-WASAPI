@@ -102,6 +102,13 @@ public:
 			status(L"Parakeet に切り替えるにはアプリを再起動してください（Whisper を読み込み済み）");
 			return false;
 		}
+		// Before loading speech.dll, after which Whisper would need a restart.
+		for (auto path : {&settings.Model, &settings.VadModel}) {
+			if (GetFileAttributesW(path->c_str()) == INVALID_FILE_ATTRIBUTES) {
+				status(L"モデルがありません: " + *path);
+				return false;
+			}
+		}
 		const auto directory = settings.Directory + L"\\speech";
 		if (!LoadSpeech(directory)) {
 			status(L"speech.dll を読み込めません: " + directory + L"\\speech.dll");
@@ -112,12 +119,6 @@ public:
 			return false;
 		}
 		m_Loaded = true;
-		for (auto path : {&settings.Model, &settings.VadModel}) {
-			if (GetFileAttributesW(path->c_str()) == INVALID_FILE_ATTRIBUTES) {
-				status(L"モデルがありません: " + *path);
-				return false;
-			}
-		}
 		status(L"モデル読み込み中");
 		speech_log_set(Log, nullptr);
 

@@ -13,6 +13,7 @@
 #include <memory>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -37,9 +38,14 @@ constexpr REFERENCE_TIME BufferDuration = 200 * 10000; // 200 ms in 100 ns units
 constexpr UINT32 SilenceFrames = SampleRate * WaitMs / 1000;
 constexpr std::array<short, SilenceFrames * Channels> Silence{};
 
+// The most silence added at once: more than this passed while the PC was asleep.
+constexpr long long MaxSilenceUs = 2000000;
+
 bool IsRecoverableError(HRESULT hr)
 {
     return hr == AUDCLNT_E_DEVICE_INVALIDATED
+        || hr == AUDCLNT_E_RESOURCES_INVALIDATED // The stream was suspended
+        || hr == AUDCLNT_E_DEVICE_IN_USE         // Another app has the device in exclusive mode
         || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
         || hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED
         || hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
@@ -52,6 +58,16 @@ short FloatToPcm16(float sample)
     const float clamped = std::clamp(sample, -1.0f, 1.0f);
     const long scaled = std::lround(clamped * 32767.0f);
     return static_cast<short>(std::clamp<long>(scaled, -32768, 32767));
+}
+
+// Pushes 48 kHz frames of silence.
+void PushSilentFrames(UINT32 frames, Recognizer& recognizer)
+{
+    while (frames) {
+        const UINT32 count = (std::min)(frames, SilenceFrames);
+        recognizer.Push(Silence.data(), count, Channels);
+        frames -= count;
+    }
 }
 
 class PcmConverter {
@@ -119,12 +135,7 @@ public:
             Resample(recognizer);
             return;
         }
-        UINT32 remaining = frames;
-        while (remaining) {
-            const UINT32 count = (std::min)(remaining, SilenceFrames);
-            recognizer.Push(Silence.data(), count, Channels);
-            remaining -= count;
-        }
+        PushSilentFrames(frames, recognizer);
     }
 
     void Push(const BYTE* data, UINT32 frames, Recognizer& recognizer)
@@ -485,6 +496,8 @@ HRESULT Capture(const std::wstring& id, AudioProcess target, Recognizer& recogni
             consecutiveFailures = 0;
             status = S_OK;
             bool receivedPacket = false;
+            // Up to when the recognizer has been given audio or silence.
+            auto delivered = std::chrono::steady_clock::now();
 
             HANDLE events[4]{};
             DWORD count = 0;
@@ -511,17 +524,24 @@ HRESULT Capture(const std::wstring& id, AudioProcess target, Recognizer& recogni
                 }
                 if (wait == WAIT_OBJECT_0 + 1) {
                     hr = Drain(*capture.Get(), converter, recognizer, stop, receivedPacket);
+                    delivered = std::chrono::steady_clock::now();
                 } else if (wait == WAIT_TIMEOUT) {
                     // Loopback can stop delivering packets when playback goes idle.
                     // Give Whisper the silence it needs to finalize a trailing line.
                     UINT32 frames = 0;
                     hr = capture->GetNextPacketSize(&frames);
-                    if (SUCCEEDED(hr) && frames)
+                    const auto now = std::chrono::steady_clock::now();
+                    if (SUCCEEDED(hr) && frames) {
                         hr = Drain(*capture.Get(), converter, recognizer, stop, receivedPacket);
-                    else if (SUCCEEDED(hr)) {
+                    } else if (SUCCEEDED(hr)) {
                         converter.Reset();
-                        recognizer.Push(Silence.data(), SilenceFrames, Channels);
+                        // As much as really passed: a wait takes longer than WaitMs,
+                        // and the time stamps would fall behind.
+                        const auto passed = std::chrono::duration_cast<std::chrono::microseconds>(now - delivered).count();
+                        PushSilentFrames(static_cast<UINT32>(
+                            std::clamp<long long>(passed, 0, MaxSilenceUs) * SampleRate / 1000000), recognizer);
                     }
+                    delivered = now;
                 } else {
                     hr = HRESULT_FROM_WIN32(GetLastError());
                 }
