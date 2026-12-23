@@ -16,8 +16,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -38,9 +43,37 @@ std::vector<short> Read48k(const std::wstring &path)
 {
 	std::ifstream file(path, std::ios::binary);
 	std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
+	if (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0
+			|| std::memcmp(bytes.data() + 8, "WAVE", 4) != 0)
+		return {};
+
+	size_t dataOffset = 0;
+	size_t dataSize = 0;
+	for (size_t pos = 12; pos + 8 <= bytes.size();) {
+		std::uint32_t chunkSize = 0;
+		std::memcpy(&chunkSize, bytes.data() + pos + 4, sizeof(chunkSize));
+		const size_t body = pos + 8;
+		if (body > bytes.size())
+			break;
+		const size_t avail = std::min<size_t>(chunkSize, bytes.size() - body);
+		if (std::memcmp(bytes.data() + pos, "data", 4) == 0) {
+			dataOffset = body;
+			dataSize = avail;
+			break;
+		}
+		const size_t step = 8 + static_cast<size_t>(chunkSize) + (chunkSize & 1u);
+		if (step > bytes.size() - pos)
+			break;
+		pos += step;
+	}
+
 	std::vector<short> pcm;
-	for (size_t i = 44; i + 1 < bytes.size(); i += 2)
-		pcm.push_back(*reinterpret_cast<const short *>(&bytes[i]));
+	const size_t dataEnd = dataOffset + dataSize;
+	for (size_t i = dataOffset; i + 1 < dataEnd; i += 2) {
+		short sample = 0;
+		std::memcpy(&sample, bytes.data() + i, sizeof(sample));
+		pcm.push_back(sample);
+	}
 	std::vector<short> out;
 	for (size_t i = 0; i < pcm.size(); ++i) {
 		const int a = pcm[i], b = i + 1 < pcm.size() ? pcm[i + 1] : pcm[i];
@@ -48,6 +81,15 @@ std::vector<short> Read48k(const std::wstring &path)
 			out.push_back(static_cast<short>(a + (b - a) * k / 3));
 	}
 	return out;
+}
+
+long long ParseTimestampMs(const std::wstring &timestamp)
+{
+	unsigned long long hours = 0;
+	unsigned minutes = 0, seconds = 0, millis = 0;
+	if (std::swscanf(timestamp.c_str(), L"%llu:%u:%u.%u", &hours, &minutes, &seconds, &millis) != 4)
+		return -1;
+	return static_cast<long long>(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis);
 }
 
 struct Session {
@@ -110,7 +152,13 @@ int wmain(int argc, wchar_t **argv) // Wide, for Japanese words and paths
 	const bool gap = args[3] == L"gap";
 	if (gap && args.size() < 6)
 		return 2;
-	const double seconds = gap ? std::wcstod(args[4].c_str(), nullptr) : 0;
+	double seconds = 0;
+	if (gap) {
+		wchar_t *end = nullptr;
+		seconds = std::wcstod(args[4].c_str(), &end);
+		if (end == args[4].c_str() || *end != L'\0' || !std::isfinite(seconds) || seconds < 0.0)
+			return 2;
+	}
 	const std::wstring word = args[gap ? 5 : 4];
 	settings.Directory = args[0];
 	settings.Model = args[1];
@@ -127,6 +175,10 @@ int wmain(int argc, wchar_t **argv) // Wide, for Japanese words and paths
 		}
 		Sleep(100);
 		session.Poll();
+	}
+	if (session.Result.Status.rfind(L"認識中", 0) != 0) {
+		Print(stderr, L"timeout: " + session.Result.Status);
+		return 4;
 	}
 	std::printf("status ok\n");
 
@@ -146,7 +198,9 @@ int wmain(int argc, wchar_t **argv) // Wide, for Japanese words and paths
 	for (const auto &cue : session.Cues)
 		Print(stdout, cue.Start + L" --> " + cue.End + L"  " + cue.Text);
 	for (const auto &cue : session.Cues) {
-		if (cue.End <= cue.Start) {
+		const long long startMs = ParseTimestampMs(cue.Start);
+		const long long endMs = ParseTimestampMs(cue.End);
+		if (startMs < 0 || endMs < 0 || endMs <= startMs) {
 			std::printf("cue duration is not positive\n");
 			return 5;
 		}
