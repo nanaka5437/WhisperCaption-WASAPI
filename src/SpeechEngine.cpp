@@ -198,8 +198,11 @@ public:
 	Output Process(const float *audio, size_t count, const Context &context) override
 	{
 		Output output;
-		if (!m_Detection || !m_StrictDetection)
+		// Starting the detections failed before: try again from this audio on.
+		if ((!m_Detection || !m_StrictDetection) && !Start(m_AudioStart)) {
+			m_AudioStart += static_cast<long long>(count);
 			return output;
+		}
 		m_Audio.insert(m_Audio.end(), audio, audio + count);
 		if (speech_detection_push(m_Detection, audio, count) != SPEECH_OK
 				|| speech_detection_push(m_StrictDetection, audio, count) != SPEECH_OK) {
