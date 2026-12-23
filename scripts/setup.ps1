@@ -101,12 +101,18 @@ function Get-Verified([string]$Url, [string]$Path, [string]$Hash) {
     }
     Write-Host "  ダウンロード中: $(Split-Path $Path -Leaf)"
     $part = "$Path.part"
-    & curl.exe -fL --retry 3 -C - -s -S -o $part $Url
-    if ($LASTEXITCODE -ne 0) {
-        # A server that cannot resume answers with an error: start over once.
-        Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue
-        & curl.exe -fL --retry 3 -s -S -o $part $Url
-        if ($LASTEXITCODE -ne 0) { throw "ダウンロードに失敗しました: $Url" }
+    for ($attempt = 1; ; ++$attempt) {
+        $http = & curl.exe -fL --retry 3 -C - -s -S -w "%{http_code}" -o $part $Url
+        $code = $LASTEXITCODE
+        if ($code -eq 0) { break }
+        # A server that cannot resume (curl 33, HTTP 416): start over. After any
+        # other failure, such as a lost connection, keep the .part to resume it.
+        $restart = $code -eq 33 -or ($code -eq 22 -and "$http" -match "416$")
+        if ($attempt -ge 4 -or ($code -eq 22 -and -not $restart)) {
+            throw "ダウンロードに失敗しました。もう一度実行すると続きから再開します: $Url"
+        }
+        if ($restart) { Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue }
+        else { Start-Sleep -Seconds 2 }
     }
     if (-not (Test-Hash $part $Hash)) {
         Remove-Item -LiteralPath $part
