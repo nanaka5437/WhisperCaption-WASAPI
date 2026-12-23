@@ -88,7 +88,7 @@ foreach ($entry in @(
 New-Item -ItemType Directory -Force -Path (Join-Path $licenses 'speech.cpp') | Out-Null
 Copy-Item -LiteralPath $SpeechLicense -Destination (Join-Path $licenses 'speech.cpp\LICENSE')
 
-Compress-Archive -Path $root -DestinationPath $zip
+Compress-Archive -LiteralPath $root -DestinationPath $zip
 Get-ChildItem -LiteralPath $root -Recurse -File |
     ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring($root.Length + 1) }
 Write-Host "作成しました: $zip ($('{0:N1}' -f ((Get-Item -LiteralPath $zip).Length / 1MB)) MB)"
