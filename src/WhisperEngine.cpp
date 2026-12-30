@@ -12,6 +12,7 @@
 #include "Recognizer.h"
 #include "AudioGain.h"
 #include "CaptionTiming.h"
+#include "SpeechCheck.h"
 #include "Text.h"
 #include "whisper.h"
 #include "ggml-backend.h"
@@ -21,6 +22,13 @@ static_assert(WHISPER_SAMPLE_RATE == Engine::SampleRate);
 constexpr int SampleRate = Engine::SampleRate;
 constexpr size_t KeepSamples = SampleRate / 5;  // Overlap kept between windows (200 ms)
 constexpr size_t TailSamples = SampleRate * 7 / 10; // Trailing silence that ends an utterance
+
+// Measured with large-v3-turbo on Japanese speech with recorded pauses. Average
+// log probability of the tokens: about -0.1 for speech, -0.5 for made-up text.
+constexpr float PauseVoice = 0.1f;     // Fewer seconds of voice in a window are a pause.
+constexpr float PauseLogProb = -0.2f;  // Text in a pause has to be this sure.
+constexpr size_t MissedTokens = 10;    // When text this long shrinks to less than half as the
+constexpr float MissedLogProb = -0.1f; // window grows, and is less sure than this, it is wrong.
 
 float Rms(const float *begin, const float *end)
 {
@@ -36,6 +44,20 @@ void Log(ggml_log_level level, const char *text, void *)
 {
 	if (level >= GGML_LOG_LEVEL_WARN)
 		OutputDebugStringA(text);
+}
+
+// Ends a repetition loop while decoding: the token that would start the next
+// round is not allowed, and Whisper goes on with the speech or stops. Without
+// this it repeats the words until the token limit and loses what follows.
+void EndLoop(whisper_context *, whisper_state *, const whisper_token_data *tokens, int count,
+	float *logits, void *)
+{
+	constexpr int longest = static_cast<int>(SpeechCheck::LoopUnit * SpeechCheck::LoopTimes);
+	std::vector<int> ids;
+	for (int i = std::max(0, count - longest); i < count; ++i)
+		ids.push_back(tokens[i].id);
+	if (const size_t unit = SpeechCheck::LoopAtEnd(ids))
+		logits[ids[ids.size() - unit]] = -INFINITY;
 }
 
 // Loads whisper.dll, ggml.dll and the ggml backends from the plugin's folder.
@@ -118,6 +140,7 @@ bool LoadWhisper(const std::wstring &directory)
 // reaches LengthMs, or before a gap in the audio. Its last 200 ms start the
 // next window, so the first caption of a window may repeat the last one, and
 // is then dropped. Quiet audio is raised by automatic gain before inference.
+// Text that Whisper made up is dropped, and loops are said once.
 class WhisperEngine final : public Engine {
 public:
 	~WhisperEngine() override
@@ -174,6 +197,7 @@ public:
 		m_Params.suppress_nst = true;     // No "(音楽)" style non-speech tokens
 		m_Params.temperature_inc = 0.0f;  // No fallback decoding. Faster, fewer hallucinations.
 		m_Params.no_speech_thold = 0.6f;
+		m_Params.logits_filter_callback = EndLoop;
 		return true;
 	}
 
@@ -183,6 +207,8 @@ public:
 	void Restart(long long position) override
 	{
 		m_Window.clear();
+		m_Kept = 0;
+		m_Heard = {};
 		m_Start = position;
 		m_Last.clear();
 	}
@@ -228,31 +254,17 @@ public:
 				KeepTail(KeepSamples);
 			return output;
 		}
-
-		std::vector<Cue> segments;
-		long long firstOffset = 0;
-		std::wstring text;
-		const long long windowSamples = static_cast<long long>(m_Window.size());
-		const int segmentCount = whisper_full_n_segments(m_Context);
-		for (int i = 0; i < segmentCount; ++i) {
-			if (whisper_full_get_segment_no_speech_prob(m_Context, i) > m_Params.no_speech_thold)
-				continue;
-			auto segment = Trim(Widen(whisper_full_get_segment_text(m_Context, i)));
-			if (segment.empty())
-				continue;
-			// Timestamps are in 10 ms units. Clamp inside the current window so
-			// out-of-range or negative Whisper timestamps cannot break formatting.
-			const long long offset0 = std::clamp(
-				whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100, 0LL, windowSamples);
-			const long long offset1 = std::clamp(
-				whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100, offset0, windowSamples);
-			if (segments.empty())
-				firstOffset = offset0;
-			if (!text.empty() && text.back() < 128 && segment.front() < 128)
-				text += L' ';
-			text += segment;
-			segments.push_back({m_Start + offset0, m_Start + offset1, std::move(segment)});
+		auto heard = Read(SpeechCheck::VoicedSeconds(m_Window.data() + m_Kept, m_Window.size() - m_Kept,
+			m_Settings.SilenceLevel / 2, PauseVoice) >= PauseVoice);
+		// Sometimes a stock phrase replaces the speech of a whole window. Then use
+		// the text from before it grew, and leave the newer audio to the next window.
+		if (Missed(heard)) {
+			heard = m_Heard;
+		} else {
+			heard.Samples = m_Window.size();
+			m_Heard = heard;
 		}
+		auto &segments = heard.Segments;
 
 		if (translating && commit && !limit && !context.Flush && !segments.empty()
 				&& !CaptionTiming::SentenceEnd(segments.back().Text) && !quiet(SampleRate * 11 / 10))
@@ -260,7 +272,7 @@ public:
 
 		if (!commit) {
 			output.Kind = Output::Partial;
-			output.Text = std::move(text);
+			output.Text = std::move(heard.Text);
 			return output;
 		}
 
@@ -274,7 +286,7 @@ public:
 		// Deduplicate the leading overlap segment before merging segments for translation.
 		size_t begin = 0;
 		if (!segments.empty() && CaptionTiming::Replayed(
-				previous, segments.front().Text, true, firstOffset, KeepSamples))
+				previous, segments.front().Text, true, segments.front().Start - m_Start, KeepSamples))
 			begin = 1;
 		for (size_t i = begin; i < segments.size(); ++i) {
 			auto &segment = segments[i];
@@ -292,11 +304,78 @@ public:
 			}
 		}
 		output.Kind = Output::Final;
-		KeepTail(KeepSamples);
+		KeepTail(m_Window.size() - heard.Samples + KeepSamples);
 		return output;
 	}
 
 private:
+	struct Heard {
+		std::vector<Cue> Segments;
+		std::wstring Text;
+		size_t Samples = 0; // Length of the window it was heard in
+		size_t Tokens = 0;  // Without loops
+		float LogProb = 0;  // Average of the tokens
+	};
+
+	// What whisper_full() recognized in the window. Without speech, text is
+	// kept only when Whisper is sure of it: whispering has no voice either.
+	Heard Read(bool speech) const
+	{
+		Heard heard;
+		double total = 0;
+		size_t count = 0;
+		const long long windowSamples = static_cast<long long>(m_Window.size());
+		const int segmentCount = whisper_full_n_segments(m_Context);
+		for (int i = 0; i < segmentCount; ++i) {
+			if (whisper_full_get_segment_no_speech_prob(m_Context, i) > m_Params.no_speech_thold)
+				continue;
+			std::vector<int> tokens;
+			double sum = 0;
+			for (int k = 0; k < whisper_full_n_tokens(m_Context, i); ++k) {
+				const auto token = whisper_full_get_token_data(m_Context, i, k);
+				if (token.id >= whisper_token_eot(m_Context))
+					continue; // Timestamps and other special tokens
+				tokens.push_back(token.id);
+				sum += token.plog;
+			}
+			if (!speech && sum < PauseLogProb * tokens.size())
+				continue;
+			std::string raw = whisper_full_get_segment_text(m_Context, i);
+			const auto keep = SpeechCheck::WithoutLoops(tokens);
+			if (keep.size() < tokens.size()) {
+				raw.clear();
+				for (size_t k : keep)
+					raw += whisper_token_to_str(m_Context, tokens[k]);
+			}
+			auto segment = Trim(Widen(raw.c_str()));
+			if (segment.empty())
+				continue;
+			heard.Tokens += keep.size();
+			count += tokens.size();
+			total += sum;
+			// Timestamps are in 10 ms units. Clamp inside the current window so
+			// out-of-range or negative Whisper timestamps cannot break formatting.
+			const long long offset0 = std::clamp(
+				whisper_full_get_segment_t0(m_Context, i) * SampleRate / 100, 0LL, windowSamples);
+			const long long offset1 = std::clamp(
+				whisper_full_get_segment_t1(m_Context, i) * SampleRate / 100, offset0, windowSamples);
+			if (!heard.Text.empty() && heard.Text.back() < 128 && segment.front() < 128)
+				heard.Text += L' ';
+			heard.Text += segment;
+			heard.Segments.push_back({m_Start + offset0, m_Start + offset1, std::move(segment)});
+		}
+		if (count)
+			heard.LogProb = static_cast<float>(total / count);
+		return heard;
+	}
+
+	// Whether the speech in m_Heard is gone from what was heard after the window grew.
+	bool Missed(const Heard &heard) const
+	{
+		return m_Heard.Tokens >= MissedTokens && heard.Tokens * 2 < m_Heard.Tokens
+			&& (!heard.Tokens || heard.LogProb < MissedLogProb);
+	}
+
 	// Drops all but the last keep samples of the window.
 	void KeepTail(size_t keep)
 	{
@@ -304,6 +383,8 @@ private:
 			m_Start += static_cast<long long>(m_Window.size() - keep);
 			m_Window.erase(m_Window.begin(), m_Window.end() - keep);
 		}
+		m_Kept = std::min(m_Window.size(), KeepSamples);
+		m_Heard = {};
 	}
 
 	RecognizerSettings m_Settings; // m_Params.language points into it.
@@ -312,6 +393,8 @@ private:
 	bool m_Gpu = false;
 	size_t m_Step = 0, m_Length = 0;
 	std::vector<float> m_Window;  // 16 kHz mono, the audio being recognized
+	size_t m_Kept = 0;            // Samples at its start that the last window had too
+	Heard m_Heard;                // The last good text of the window as it grew
 	std::vector<float> m_Boosted; // m_Window after automatic gain
 	long long m_Start = 0;        // Position of m_Window[0] since the session started
 	std::wstring m_Last;          // The last caption committed, which the next window may repeat
