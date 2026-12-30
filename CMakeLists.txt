@@ -131,7 +131,7 @@ add_dependencies(WhisperCaption-WASAPI WhisperCaption-WASAPI-runtime)
 # Unit tests of the header-only helpers. Build them with the app, then run
 # ctest --test-dir <build folder> (add -C Release with a multi-config generator).
 enable_testing()
-foreach(test_name AudioBuffer CaptionTiming Resampler)
+foreach(test_name AudioBuffer CaptionTiming Resampler SpeechCheck)
     add_executable(test-${test_name} tests/${test_name}.cpp)
     target_compile_features(test-${test_name} PRIVATE cxx_std_20)
     target_compile_options(test-${test_name} PRIVATE /utf-8 /W4)
