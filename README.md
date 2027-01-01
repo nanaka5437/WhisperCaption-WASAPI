@@ -97,7 +97,7 @@ PLaMo 3 Translate は [PLaMo Community License](https://plamo.preferredai.jp/inf
 
 「設定…」の「テーマ」で「Windows に合わせる」（初期値）、「ライト」、「ダーク」を選択し、OK で反映します。メイン画面、設定画面、ソフト選択画面、字幕ログに適用し、字幕の配色は維持します。INI の `[Appearance]` に `Theme`（`system` / `light` / `dark`）を保存します。
 
-[win32-darkmodelib](https://github.com/ozone10/win32-darkmodelib/tree/e8ec95ba631462f01e238e63f7d06c1e6829a7a1) を静的リンクしています。ソースとライセンス（MPL-2.0、一部 MIT など）は `third_party/darkmodelib` にあります。
+[win32-darkmodelib](https://github.com/nanaka5437/win32-darkmodelib) を静的リンクしています。ソースとライセンス（MPL-2.0、一部 MIT など）は `third_party/darkmodelib` にあります。
 
 ## 設定ファイル
 
